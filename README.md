@@ -26,7 +26,7 @@ Click the **Loki** icon in the Menu Bar → **Uninstall (PIN Required)...** and 
 * **In the app (24-hour escape hatch):** Open **Open Settings...** from the Menu Bar and click **Start 24h Emergency Unlock**. After 24 hours, you can reset the PIN or uninstall Loki without the old PIN. (Does not bypass tonight's curfew.)
 
 <details>
-<summary>Forgot your PIN? (Manual Terminal uninstall)</summary>
+<summary>Spoiler: Manual Terminal uninstall (click to reveal)</summary>
 
 Run these three lines in Terminal to stop and remove Loki manually:
 
