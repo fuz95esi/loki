@@ -109,14 +109,15 @@ func main() {
 		}
 
 		a.mainWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Loki",
-			Width:     520,
-			Height:    560,
-			MinWidth:  440,
-			MinHeight: 460,
-			Hidden:    config.HasPIN(a.cfg),
-			StateKey:  "main",
-			Content:   ui.View(a.mainView),
+			Title:       "Loki",
+			Width:       520,
+			Height:      560,
+			MinWidth:    440,
+			MinHeight:   460,
+			AlwaysOnTop: true,
+			Hidden:      config.HasPIN(a.cfg),
+			StateKey:    "main",
+			Content:     ui.View(a.mainView),
 		})
 		a.mainWin.OnClose(func(e *mygo.CloseEvent) {
 			if a.quitAuthorized {
