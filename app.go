@@ -24,6 +24,7 @@ const (
 	modeEditSchedule
 	modeChangePIN
 	modePINGate
+	modeConfirmUninstall
 )
 
 type pinAction int
@@ -167,6 +168,8 @@ func (a *lokiApp) mainView(c *ui.Context) {
 		a.viewChangePIN(c)
 	case modePINGate:
 		a.viewPINGate(c)
+	case modeConfirmUninstall:
+		a.viewConfirmUninstall(c)
 	default:
 		a.viewSettings(c)
 	}
@@ -174,53 +177,57 @@ func (a *lokiApp) mainView(c *ui.Context) {
 
 func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 	t := c.Theme()
-	title := "Edit Curfew Schedule"
+	title := "Edit Schedule"
 	subtitle := "Changes take effect immediately."
 	if isSetup {
 		title = "Welcome to Loki"
-		subtitle = "Set your curfew hours and a partner PIN to protect them."
+		subtitle = "Set your curfew hours and a partner PIN."
 	}
 
 	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().Gap(14).Padding(24).Children(func() {
-			ui.Text(c, title).FontSize(22).Bold()
-			ui.Text(c, subtitle).TextColor(t.TextMuted)
-
-			ui.Row(c).Gap(12).Children(func() {
-				ui.TextInput(c, &a.startInput).Label("Lock at (HH:MM)").Placeholder("22:00").Width(140)
-				ui.TextInput(c, &a.endInput).Label("Unlock at (HH:MM)").Placeholder("06:00").Width(140)
-				ui.TextInput(c, &a.warnInput).Label("Warn (min)").Placeholder("5").Width(100)
+		ui.Column(c).FillWidth().Gap(16).Padding(20).Children(func() {
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				if src := appIconSource(); src != nil {
+					ui.Image(c, src).Size(36, 36)
+				}
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, title).FontSize(20).Bold()
+					ui.Text(c, subtitle).FontSize(12).TextColor(t.TextMuted)
+				})
 			})
 
-			ui.Text(c, "Active evenings").Bold()
-			ui.Row(c).Gap(8).Children(func() {
-				for i := 0; i < 7; i++ {
-					idx := i
-					ui.Checkbox(c, &a.days[idx], dayLabels[idx])
-				}
+			ui.Column(c).FillWidth().Gap(12).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
+				ui.Row(c).Gap(12).Children(func() {
+					ui.TextInput(c, &a.startInput).Label("Lock at (HH:MM)").Placeholder("22:00").Width(130)
+					ui.TextInput(c, &a.endInput).Label("Unlock at (HH:MM)").Placeholder("06:00").Width(130)
+					ui.TextInput(c, &a.warnInput).Label("Warn (min)").Placeholder("5").Width(96)
+				})
+
+				ui.Text(c, "Active evenings").FontSize(12).Bold().TextColor(t.TextMuted)
+				ui.Row(c).Gap(8).Children(func() {
+					for i := 0; i < 7; i++ {
+						idx := i
+						ui.Checkbox(c, &a.days[idx], dayLabels[idx])
+					}
+				})
 			})
 
 			if isSetup {
-				ui.Divider(c)
-				ui.Text(c, "Partner PIN (min 4 characters)").Bold()
-				ui.Row(c).Gap(12).Children(func() {
-					ui.TextInput(c, &a.newPIN).Password().Label("PIN").Placeholder("••••").Width(180)
-					ui.TextInput(c, &a.confirmPIN).Password().Label("Confirm PIN").Placeholder("••••").Width(180)
+				ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
+					ui.Text(c, "Partner PIN").FontSize(13).Bold()
+					ui.Text(c, "Minimum 4 characters. Required for all changes.").FontSize(12).TextColor(t.TextMuted)
+					ui.Row(c).Gap(12).Children(func() {
+						ui.TextInput(c, &a.newPIN).Password().Label("PIN").Placeholder("••••").Width(180)
+						ui.TextInput(c, &a.confirmPIN).Password().Label("Confirm PIN").Placeholder("••••").Width(180)
+					})
 				})
 			}
 
 			if a.formError != "" {
-				ui.Text(c, a.formError).TextColor(t.Danger)
+				ui.Text(c, a.formError).FontSize(12).TextColor(t.Danger)
 			}
 
-			ui.Row(c).Gap(10).Children(func() {
-				btnLabel := "Save Schedule"
-				if isSetup {
-					btnLabel = "Save & Activate Curfew"
-				}
-				if ui.PrimaryButton(c, btnLabel).Clicked() {
-					a.submitSetupOrEdit(isSetup)
-				}
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 				if !isSetup {
 					if ui.Button(c, "Cancel").Clicked() {
 						a.mode = modeSettings
@@ -230,6 +237,13 @@ func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 					if ui.Button(c, "Quit").Clicked() {
 						a.quitNow()
 					}
+				}
+				btnLabel := "Save Changes"
+				if isSetup {
+					btnLabel = "Save & Activate"
+				}
+				if ui.PrimaryButton(c, btnLabel).Clicked() {
+					a.submitSetupOrEdit(isSetup)
 				}
 			})
 		})
@@ -318,93 +332,198 @@ func (a *lokiApp) submitSetupOrEdit(isSetup bool) {
 	a.refreshTrayMenu()
 }
 
+func formatActiveDays(days [7]bool) string {
+	count := 0
+	for _, on := range days {
+		if on {
+			count++
+		}
+	}
+	switch count {
+	case 7:
+		return "Every day"
+	case 0:
+		return "No days"
+	case 5:
+		if !days[0] && days[1] && days[2] && days[3] && days[4] && days[5] && !days[6] {
+			return "Weekdays"
+		}
+	case 2:
+		if days[0] && !days[1] && !days[2] && !days[3] && !days[4] && !days[5] && days[6] {
+			return "Weekends"
+		}
+	}
+	var active []string
+	for i, on := range days {
+		if on {
+			active = append(active, dayLabels[i])
+		}
+	}
+	return strings.Join(active, ", ")
+}
+
+func actionCard(c *ui.Context, icon *ui.SVG, title, subtitle string) bool {
+	t := c.Theme()
+	card := ui.ButtonBase(c).
+		FillWidth().
+		Background(t.Surface).
+		Border(1, t.Border).
+		Radius(12).
+		Padding(14).
+		Cursor(ui.CursorPointer).
+		Label(title).
+		Children(func() {
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Icon(c, icon).Size(18, 18).TextColor(t.Accent)
+				ui.Text(c, title).FontSize(14).Bold()
+				ui.Text(c, subtitle).FontSize(12).TextColor(t.TextMuted)
+			})
+		})
+	return card.Clicked()
+}
+
 func (a *lokiApp) viewSettings(c *ui.Context) {
 	t := c.Theme()
 	now := time.Now()
 	st := schedule.Evaluate(a.cfg, now)
 
+	badgeText := "● Active"
+	badgeColor := t.Success
+	switch {
+	case !a.cfg.Enabled:
+		badgeText = "○ Paused"
+		badgeColor = t.Warning
+	case st.InCurfew:
+		badgeText = "● Curfew"
+		badgeColor = t.Danger
+	case st.Overridden:
+		badgeText = "● Unlocked"
+		badgeColor = t.Accent
+	}
+
 	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().Gap(14).Padding(24).Children(func() {
-			ui.Text(c, "Loki Curfew").FontSize(22).Bold()
-
-			stateLabel := "Enabled"
-			if !a.cfg.Enabled {
-				stateLabel = "Paused"
-			}
-			ui.Text(c, fmt.Sprintf("Status: %s — %s", stateLabel, st.Summary)).Bold()
-			ui.Text(c, fmt.Sprintf("Schedule: %s to %s (%d min warning)",
-				schedule.FormatHHMM(a.cfg.StartMinute),
-				schedule.FormatHHMM(a.cfg.EndMinute),
-				a.cfg.WarnMinutes)).TextColor(t.TextMuted)
-
-			if a.statusMsg != "" {
-				ui.Text(c, a.statusMsg).TextColor(t.Accent)
-			}
-
-			ui.Divider(c)
-			ui.Text(c, "PIN-Protected Controls").Bold()
-			ui.Row(c).Gap(8).Children(func() {
-				if ui.Button(c, "Edit Schedule (PIN)").Clicked() {
-					a.requirePIN(pinActionEditSchedule)
-				}
-				toggleLabel := "Pause Curfew (PIN)"
-				if !a.cfg.Enabled {
-					toggleLabel = "Enable Curfew (PIN)"
-				}
-				if ui.Button(c, toggleLabel).Clicked() {
-					a.requirePIN(pinActionToggleEnabled)
+		ui.Column(c).FillWidth().Gap(16).Padding(20).Children(func() {
+			// Hero status card
+			ui.Column(c).FillWidth().Gap(8).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
+				ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
+					if src := appIconSource(); src != nil {
+						ui.Image(c, src).Size(44, 44)
+					}
+					ui.Column(c).FillWidth().Gap(3).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "Loki").FontSize(18).Bold()
+							ui.Text(c, badgeText).FontSize(12).Bold().TextColor(badgeColor)
+						})
+						ui.Text(c, st.Summary).FontSize(13).TextColor(t.TextMuted)
+						ui.Text(c, fmt.Sprintf("%s – %s · %dm warning · %s",
+							schedule.FormatHHMM(a.cfg.StartMinute),
+							schedule.FormatHHMM(a.cfg.EndMinute),
+							a.cfg.WarnMinutes,
+							formatActiveDays(a.cfg.Days))).FontSize(12).TextColor(t.TextMuted)
+					})
+				})
+				if a.statusMsg != "" {
+					ui.Text(c, a.statusMsg).FontSize(12).TextColor(t.Accent)
 				}
 			})
-			ui.Row(c).Gap(8).Children(func() {
-				if ui.Button(c, "Unlock for Tonight (PIN)").Clicked() {
+
+			// Controls grid
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "Controls").FontSize(12).Bold().TextColor(t.TextMuted)
+				ui.Icon(c, svgLock).Size(12, 12).TextColor(t.TextMuted)
+			})
+			ui.Grid(c).Columns(2).Gap(10).Children(func() {
+				if actionCard(c, svgCalendar, "Schedule", fmt.Sprintf("%s – %s",
+					schedule.FormatHHMM(a.cfg.StartMinute),
+					schedule.FormatHHMM(a.cfg.EndMinute))) {
+					a.requirePIN(pinActionEditSchedule)
+				}
+
+				pauseIcon := svgPause
+				pauseTitle := "Pause Curfew"
+				pauseSub := "Disable until resumed"
+				if !a.cfg.Enabled {
+					pauseIcon = svgPlay
+					pauseTitle = "Resume Curfew"
+					pauseSub = "Turn curfew back on"
+				}
+				if actionCard(c, pauseIcon, pauseTitle, pauseSub) {
+					a.requirePIN(pinActionToggleEnabled)
+				}
+
+				if actionCard(c, svgMoon, "Unlock Tonight", fmt.Sprintf("Skip until %s", schedule.FormatHHMM(a.cfg.EndMinute))) {
 					a.requirePIN(pinActionUnlockTonight)
 				}
-				if ui.Button(c, "Change PIN").Clicked() {
+
+				if actionCard(c, svgKey, "Change PIN", "Update partner code") {
 					a.requirePIN(pinActionChangePIN)
 				}
 			})
 
-			ui.Divider(c)
-			ui.Text(c, "Forgot PIN? (24-Hour Emergency Escape Hatch)").Bold()
-			if a.cfg.EmergencyUnlockAt.IsZero() {
-				ui.Text(c, "Starts a 24-hour countdown to reset your PIN or uninstall without the current PIN. Does not bypass tonight's curfew.").TextColor(t.TextMuted)
-				if ui.Button(c, "Start 24h Emergency Unlock").Clicked() {
-					next := a.cfg
-					config.StartEmergencyUnlock(&next, now)
-					if err := config.Save(a.cfgPath, next); err == nil {
-						a.cfg = next
-						if a.enforcer != nil {
-							a.enforcer.SetConfig(next)
+			// Recovery section
+			ui.Text(c, "Recovery").FontSize(12).Bold().TextColor(t.TextMuted)
+			ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(14).Children(func() {
+				if a.cfg.EmergencyUnlockAt.IsZero() {
+					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, svgShield).Size(18, 18).TextColor(t.TextMuted)
+						ui.Column(c).Gap(2).Children(func() {
+							ui.Text(c, "Forgot PIN?").FontSize(13).Bold()
+							ui.Text(c, "Starts a 24-hour unlock timer").FontSize(12).TextColor(t.TextMuted)
+						})
+						ui.Spacer(c)
+						if ui.Button(c, "Start 24h Timer").Clicked() {
+							next := a.cfg
+							config.StartEmergencyUnlock(&next, now)
+							if err := config.Save(a.cfgPath, next); err == nil {
+								a.cfg = next
+								if a.enforcer != nil {
+									a.enforcer.SetConfig(next)
+								}
+								a.statusMsg = "24-hour emergency timer started."
+							}
 						}
-						a.statusMsg = "24-hour emergency countdown started."
-					}
+					})
+				} else if config.EmergencyUnlockReady(a.cfg, now) {
+					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, svgShield).Size(18, 18).TextColor(t.Accent)
+						ui.Column(c).Gap(2).Children(func() {
+							ui.Text(c, "Emergency Unlock Ready").FontSize(13).Bold()
+							ui.Text(c, "Reset your PIN or uninstall now").FontSize(12).TextColor(t.TextMuted)
+						})
+						ui.Spacer(c)
+						ui.Row(c).Gap(8).Children(func() {
+							if ui.PrimaryButton(c, "Reset PIN").Clicked() {
+								a.openMainMode(modeChangePIN, pinActionNone)
+							}
+							if dangerButton(c, "Uninstall").Clicked() {
+								a.mode = modeConfirmUninstall
+							}
+						})
+					})
+				} else {
+					rem := config.EmergencyUnlockRemaining(a.cfg, now)
+					hours := int(rem.Hours())
+					mins := int(rem.Minutes()) % 60
+					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, svgShield).Size(18, 18).TextColor(t.Warning)
+						ui.Column(c).Gap(2).Children(func() {
+							ui.Text(c, "Emergency Unlock").FontSize(13).Bold()
+							ui.Text(c, fmt.Sprintf("Ready in %dh %02dm", hours, mins)).FontSize(12).TextColor(t.TextMuted)
+						})
+						ui.Spacer(c)
+						if ui.Button(c, "Cancel").Clicked() {
+							a.requirePIN(pinActionCancelEmergency)
+						}
+					})
 				}
-			} else if config.EmergencyUnlockReady(a.cfg, now) {
-				ui.Text(c, "Emergency unlock is ready. You can now reset your PIN or uninstall Loki.").TextColor(t.Accent)
-				ui.Row(c).Gap(8).Children(func() {
-					if ui.PrimaryButton(c, "Emergency Reset PIN").Clicked() {
-						a.openMainMode(modeChangePIN, pinActionNone)
-					}
-					if ui.Button(c, "Emergency Uninstall").Clicked() {
-						a.performUninstall()
-					}
-				})
-			} else {
-				rem := config.EmergencyUnlockRemaining(a.cfg, now)
-				hours := int(rem.Hours())
-				mins := int(rem.Minutes()) % 60
-				ui.Text(c, fmt.Sprintf("Emergency unlock ready in %dh %02dm.", hours, mins)).TextColor(t.TextMuted)
-				if ui.Button(c, "Cancel Countdown (PIN)").Clicked() {
-					a.requirePIN(pinActionCancelEmergency)
-				}
-			}
+			})
 
-			ui.Divider(c)
-			ui.Row(c).Gap(8).Children(func() {
-				if ui.Button(c, "Quit (PIN)").Clicked() {
+			// Footer actions
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				if ui.Button(c, "Quit Loki").Clicked() {
 					a.requirePIN(pinActionQuit)
 				}
-				if ui.Button(c, "Uninstall (PIN)").Clicked() {
+				if dangerButton(c, "Uninstall").Clicked() {
 					a.requirePIN(pinActionUninstall)
 				}
 			})
@@ -412,26 +531,59 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 	})
 }
 
-func (a *lokiApp) viewPINGate(c *ui.Context) {
+func dangerButton(c *ui.Context, label string) ui.Element {
+	t := c.Theme()
+	return ui.PrimaryButton(c, label).Background(t.Danger).Border(1, t.Danger).TextColor(t.AccentText)
+}
+
+func (a *lokiApp) viewConfirmUninstall(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Center().Gap(14).Padding(24).Children(func() {
-		ui.Text(c, "Enter Partner PIN").FontSize(20).Bold()
-		ui.Text(c, a.pinActionDescription()).TextColor(t.TextMuted)
+		ui.Icon(c, svgShield).Size(24, 24).TextColor(t.Danger)
+		ui.Text(c, "Uninstall Loki?").FontSize(18).Bold()
+		ui.Text(c, "This removes Loki, its login agent, and all saved settings.").FontSize(13).TextColor(t.TextMuted)
+		ui.Row(c).Gap(10).Children(func() {
+			if ui.Button(c, "Cancel").Clicked() {
+				a.mode = modeSettings
+			}
+			if dangerButton(c, "Uninstall").Clicked() {
+				a.performUninstall()
+			}
+		})
+	})
+}
+
+func (a *lokiApp) viewPINGate(c *ui.Context) {
+	t := c.Theme()
+	iconColor := t.Accent
+	if a.pendingAction == pinActionUninstall {
+		iconColor = t.Danger
+	}
+	ui.Column(c).Fill().Center().Gap(14).Padding(24).Children(func() {
+		ui.Icon(c, svgLock).Size(24, 24).TextColor(iconColor)
+		ui.Text(c, "Enter Partner PIN").FontSize(18).Bold()
+		ui.Text(c, a.pinActionDescription()).FontSize(13).TextColor(t.TextMuted)
 		ui.TextInput(c, &a.pinInput).Password().Placeholder("••••").Width(220).OnSubmit(func() {
 			a.submitPINGate()
 		})
 		if a.pinError != "" {
-			ui.Text(c, a.pinError).TextColor(t.Danger)
+			ui.Text(c, a.pinError).FontSize(12).TextColor(t.Danger)
 		}
 		ui.Row(c).Gap(10).Children(func() {
-			if ui.PrimaryButton(c, "Confirm").Clicked() {
-				a.submitPINGate()
-			}
 			if ui.Button(c, "Cancel").Clicked() {
 				a.pinInput = ""
 				a.pinError = ""
 				a.pendingAction = pinActionNone
 				a.mode = modeSettings
+			}
+			confirmClicked := false
+			if a.pendingAction == pinActionUninstall {
+				confirmClicked = dangerButton(c, "Uninstall").Clicked()
+			} else {
+				confirmClicked = ui.PrimaryButton(c, "Confirm").Clicked()
+			}
+			if confirmClicked {
+				a.submitPINGate()
 			}
 		})
 	})
@@ -440,24 +592,24 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 func (a *lokiApp) pinActionDescription() string {
 	switch a.pendingAction {
 	case pinActionEditSchedule:
-		return "Authorize editing the curfew schedule."
+		return "Edit curfew schedule"
 	case pinActionToggleEnabled:
 		if a.cfg.Enabled {
-			return "Authorize pausing curfew enforcement."
+			return "Pause curfew"
 		}
-		return "Authorize enabling curfew enforcement."
+		return "Resume curfew"
 	case pinActionUnlockTonight:
-		return "Authorize unlocking for the rest of this curfew window."
+		return "Unlock for tonight"
 	case pinActionChangePIN:
-		return "Authorize changing the partner PIN."
+		return "Change partner PIN"
 	case pinActionCancelEmergency:
-		return "Authorize cancelling the 24-hour emergency countdown."
+		return "Cancel 24h emergency timer"
 	case pinActionQuit:
-		return "Authorize quitting Loki."
+		return "Quit Loki"
 	case pinActionUninstall:
-		return "Authorize uninstalling Loki and removing its LaunchAgent."
+		return "Removes Loki, its login agent, and saved settings."
 	default:
-		return "Enter PIN to continue."
+		return "Enter PIN to continue"
 	}
 }
 
@@ -596,7 +748,8 @@ func (a *lokiApp) promptView(c *ui.Context) {
 		endStr = a.promptWindowEnd.Format("15:04")
 	}
 	ui.Column(c).Fill().Center().Gap(12).Padding(20).Children(func() {
-		ui.Text(c, "Loki Curfew Active").FontSize(20).Bold()
+		ui.Icon(c, svgLock).Size(24, 24).TextColor(t.Danger)
+		ui.Text(c, "Curfew Active").FontSize(18).Bold()
 		ui.Text(c, fmt.Sprintf("Locking screen in %ds...", a.promptSeconds)).TextColor(t.Danger).Bold()
 		ui.TextInput(c, &a.promptPIN).Password().Placeholder("Enter PIN to unlock").Width(220).OnSubmit(func() {
 			a.submitCurfewPromptPIN()

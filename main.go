@@ -110,10 +110,10 @@ func main() {
 
 		a.mainWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:       "Loki",
-			Width:       520,
-			Height:      560,
+			Width:       500,
+			Height:      580,
 			MinWidth:    440,
-			MinHeight:   460,
+			MinHeight:   500,
 			AlwaysOnTop: true,
 			Hidden:      config.HasPIN(a.cfg),
 			StateKey:    "main",
@@ -172,31 +172,44 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 	}
 	st := schedule.Evaluate(cfg, time.Now())
 	hasPIN := config.HasPIN(cfg)
-	statusText := "Loki: Setup Required"
-	if hasPIN {
-		statusText = "Loki: " + st.Summary
-	}
 
-	quitItem := &mygo.MenuItem{
-		Label: "Quit",
-		Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-			a.quitNow()
-		},
-	}
+	statusText := "Setup Required"
 	if hasPIN {
-		quitItem = &mygo.MenuItem{
-			Label: "Quit (PIN Required)...",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				a.requirePIN(pinActionQuit)
-			},
+		switch {
+		case !cfg.Enabled:
+			statusText = "○ Paused"
+		case st.InCurfew:
+			statusText = fmt.Sprintf("● Curfew · Until %s", schedule.FormatHHMM(cfg.EndMinute))
+		case st.Overridden:
+			statusText = fmt.Sprintf("● Unlocked · Until %s", schedule.FormatHHMM(cfg.EndMinute))
+		case !st.NextLock.IsZero():
+			statusText = fmt.Sprintf("● Active · Locks %s", schedule.FormatHHMM(cfg.StartMinute))
+		default:
+			statusText = "● Active"
 		}
 	}
 
-	return mygo.NewMenu([]*mygo.MenuItem{
+	items := []*mygo.MenuItem{
 		{ID: "status", Label: statusText, Disabled: true},
 		mygo.Separator(),
-		{
-			Label: "Open Settings...",
+	}
+	if hasPIN {
+		items = append(items, &mygo.MenuItem{
+			Label: "Unlock Tonight...",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				a.requirePIN(pinActionUnlockTonight)
+			},
+		})
+	}
+	items = append(items,
+		&mygo.MenuItem{
+			Label: "Lock Screen Now",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				_ = macos.LockScreen()
+			},
+		},
+		&mygo.MenuItem{
+			Label: "Settings...",
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				if !config.HasPIN(a.cfg) {
 					a.openMainMode(modeSetup, pinActionNone)
@@ -205,27 +218,27 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 				}
 			},
 		},
-		{
-			Label: "Unlock for Tonight (PIN)...",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				a.requirePIN(pinActionUnlockTonight)
-			},
-		},
-		{
-			Label: "Test Lock Screen Now",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				_ = macos.LockScreen()
-			},
-		},
 		mygo.Separator(),
-		quitItem,
-		{
-			Label: "Uninstall (PIN Required)...",
+		&mygo.MenuItem{
+			Label: "Quit Loki",
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if a.canQuitWithoutPIN() {
+					a.quitNow()
+				} else {
+					a.requirePIN(pinActionQuit)
+				}
+			},
+		},
+	)
+	if hasPIN {
+		items = append(items, &mygo.MenuItem{
+			Label: "Uninstall...",
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				a.requirePIN(pinActionUninstall)
 			},
-		},
-	})
+		})
+	}
+	return mygo.NewMenu(items)
 }
 
 func (a *lokiApp) refreshTrayMenu() {
