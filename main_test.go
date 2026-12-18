@@ -117,3 +117,51 @@ func TestRelockTonightWithoutPIN(t *testing.T) {
 		t.Fatalf("expected OverrideUntil cleared, got %v", a.cfg.OverrideUntil)
 	}
 }
+
+func TestTimedPauseAndResume(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	if err := config.SetPIN(&cfg, "9999"); err != nil {
+		t.Fatal(err)
+	}
+	a := newLokiApp(cfgPath, dir, cfg)
+
+	tt := ui.NewTester(a.mainView, 500, 580)
+	if err := tt.Click("Pause Curfew"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modePINGate || !tt.HasText("15 min") || !tt.HasText("30 min") || !tt.HasText("1 hour") {
+		t.Fatalf("expected PIN gate with duration buttons, mode=%v texts=%q", a.mode, tt.Texts())
+	}
+
+	if err := tt.Click("30 min"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("PIN"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("9999")
+	if err := tt.Click("Pause"); err != nil {
+		t.Fatal(err)
+	}
+
+	if a.mode != modeSettings || a.cfg.PausedUntil.IsZero() {
+		t.Fatalf("expected modeSettings with PausedUntil set, mode=%v pausedUntil=%v", a.mode, a.cfg.PausedUntil)
+	}
+	rem := time.Until(a.cfg.PausedUntil)
+	if rem < 29*time.Minute || rem > 31*time.Minute {
+		t.Fatalf("expected ~30m pause, got %v", rem)
+	}
+	if !tt.HasText("Resume Curfew") {
+		t.Fatalf("expected Resume Curfew card while paused, texts=%q", tt.Texts())
+	}
+
+	// Resuming early does not require PIN.
+	if err := tt.Click("Resume Curfew"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode == modePINGate || !a.cfg.PausedUntil.IsZero() {
+		t.Fatalf("expected PIN-free resume clearing PausedUntil, mode=%v pausedUntil=%v", a.mode, a.cfg.PausedUntil)
+	}
+}

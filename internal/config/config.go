@@ -32,6 +32,7 @@ type Config struct {
 	PINHash           string    `json:"pin_hash,omitempty"`
 	PINSalt           string    `json:"pin_salt,omitempty"`
 	OverrideUntil     time.Time `json:"override_until,omitempty"`
+	PausedUntil       time.Time `json:"paused_until,omitempty"`
 	EmergencyUnlockAt time.Time `json:"emergency_unlock_at,omitempty"`
 }
 

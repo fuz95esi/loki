@@ -176,8 +176,12 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 	statusText := "Setup Required"
 	if hasPIN {
 		switch {
-		case !cfg.Enabled:
-			statusText = "○ Paused"
+		case st.Paused:
+			if !st.PausedUntil.IsZero() {
+				statusText = fmt.Sprintf("○ Paused · Until %s", st.PausedUntil.Format("15:04"))
+			} else {
+				statusText = "○ Paused"
+			}
 		case st.InCurfew:
 			statusText = fmt.Sprintf("● Curfew · Until %s", schedule.FormatHHMM(cfg.EndMinute))
 		case st.Overridden:
@@ -194,6 +198,14 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 		mygo.Separator(),
 	}
 	if hasPIN {
+		if isPaused(cfg, time.Now()) {
+			items = append(items, &mygo.MenuItem{
+				Label: "Resume Curfew",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.resumeCurfew()
+				},
+			})
+		}
 		if hasActiveOverride(cfg, time.Now()) {
 			items = append(items, &mygo.MenuItem{
 				Label: "Re-lock Tonight",

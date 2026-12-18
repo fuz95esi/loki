@@ -32,7 +32,7 @@ type pinAction int
 const (
 	pinActionNone pinAction = iota
 	pinActionEditSchedule
-	pinActionToggleEnabled
+	pinActionPause
 	pinActionUnlockTonight
 	pinActionChangePIN
 	pinActionCancelEmergency
@@ -51,6 +51,7 @@ type lokiApp struct {
 
 	mode          screenMode
 	pendingAction pinAction
+	pauseDuration time.Duration
 	pinInput      string
 	pinError      string
 	statusMsg     string
@@ -76,9 +77,10 @@ var dayLabels = [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
 
 func newLokiApp(cfgPath, cfgDir string, cfg config.Config) *lokiApp {
 	a := &lokiApp{
-		cfgPath: cfgPath,
-		cfgDir:  cfgDir,
-		cfg:     cfg,
+		cfgPath:       cfgPath,
+		cfgDir:        cfgDir,
+		cfg:           cfg,
+		pauseDuration: 15 * time.Minute,
 	}
 	a.syncFormFromConfig()
 	if !config.HasPIN(cfg) {
@@ -120,6 +122,9 @@ func (a *lokiApp) requirePIN(action pinAction) {
 	if !config.HasPIN(a.cfg) {
 		a.openMainMode(modeSetup, pinActionNone)
 		return
+	}
+	if action == pinActionPause {
+		a.pauseDuration = 15 * time.Minute
 	}
 	a.openMainMode(modePINGate, action)
 }
@@ -390,7 +395,7 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 	badgeText := "● Active"
 	badgeColor := t.Success
 	switch {
-	case !a.cfg.Enabled:
+	case st.Paused || !a.cfg.Enabled:
 		badgeText = "○ Paused"
 		badgeColor = t.Warning
 	case st.InCurfew:
@@ -439,16 +444,18 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 					a.requirePIN(pinActionEditSchedule)
 				}
 
-				pauseIcon := svgPause
-				pauseTitle := "Pause Curfew"
-				pauseSub := "Disable until resumed"
-				if !a.cfg.Enabled {
-					pauseIcon = svgPlay
-					pauseTitle = "Resume Curfew"
-					pauseSub = "Turn curfew back on"
-				}
-				if actionCard(c, pauseIcon, pauseTitle, pauseSub) {
-					a.requirePIN(pinActionToggleEnabled)
+				if isPaused(a.cfg, now) {
+					pauseSub := "Turn curfew back on"
+					if !a.cfg.PausedUntil.IsZero() && now.Before(a.cfg.PausedUntil) {
+						pauseSub = fmt.Sprintf("Paused until %s", a.cfg.PausedUntil.Format("15:04"))
+					}
+					if actionCard(c, svgPlay, "Resume Curfew", pauseSub) {
+						a.resumeCurfew()
+					}
+				} else {
+					if actionCard(c, svgPause, "Pause Curfew", "15m, 30m, or 1h") {
+						a.requirePIN(pinActionPause)
+					}
 				}
 
 				if hasActiveOverride(a.cfg, now) {
@@ -567,7 +574,33 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 		ui.Icon(c, svgLock).Size(24, 24).TextColor(iconColor)
 		ui.Text(c, "Enter Partner PIN").FontSize(18).Bold()
 		ui.Text(c, a.pinActionDescription()).FontSize(13).TextColor(t.TextMuted)
-		ui.TextInput(c, &a.pinInput).Password().Placeholder("••••").Width(220).OnSubmit(func() {
+		if a.pendingAction == pinActionPause {
+			if a.pauseDuration == 0 {
+				a.pauseDuration = 15 * time.Minute
+			}
+			ui.Row(c).Gap(8).Children(func() {
+				durations := []struct {
+					label string
+					dur   time.Duration
+				}{
+					{"15 min", 15 * time.Minute},
+					{"30 min", 30 * time.Minute},
+					{"1 hour", time.Hour},
+				}
+				for _, opt := range durations {
+					var clicked bool
+					if a.pauseDuration == opt.dur {
+						clicked = ui.PrimaryButton(c, opt.label).Clicked()
+					} else {
+						clicked = ui.Button(c, opt.label).Clicked()
+					}
+					if clicked {
+						a.pauseDuration = opt.dur
+					}
+				}
+			})
+		}
+		ui.TextInput(c, &a.pinInput).Password().Label("PIN").Placeholder("••••").Width(220).OnSubmit(func() {
 			a.submitPINGate()
 		})
 		if a.pinError != "" {
@@ -581,9 +614,12 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 				a.mode = modeSettings
 			}
 			confirmClicked := false
-			if a.pendingAction == pinActionUninstall {
+			switch a.pendingAction {
+			case pinActionUninstall:
 				confirmClicked = dangerButton(c, "Uninstall").Clicked()
-			} else {
+			case pinActionPause:
+				confirmClicked = ui.PrimaryButton(c, "Pause").Clicked()
+			default:
 				confirmClicked = ui.PrimaryButton(c, "Confirm").Clicked()
 			}
 			if confirmClicked {
@@ -597,11 +633,8 @@ func (a *lokiApp) pinActionDescription() string {
 	switch a.pendingAction {
 	case pinActionEditSchedule:
 		return "Edit curfew schedule"
-	case pinActionToggleEnabled:
-		if a.cfg.Enabled {
-			return "Pause curfew"
-		}
-		return "Resume curfew"
+	case pinActionPause:
+		return "Choose a duration and enter the partner PIN"
 	case pinActionUnlockTonight:
 		return "Unlock for tonight"
 	case pinActionChangePIN:
@@ -615,6 +648,36 @@ func (a *lokiApp) pinActionDescription() string {
 	default:
 		return "Enter PIN to continue"
 	}
+}
+
+func isPaused(cfg config.Config, now time.Time) bool {
+	return !cfg.Enabled || (!cfg.PausedUntil.IsZero() && now.Before(cfg.PausedUntil))
+}
+
+func (a *lokiApp) resumeCurfew() {
+	var next config.Config
+	if a.enforcer != nil {
+		next = a.enforcer.ResumeNow()
+	} else {
+		next = a.cfg
+		next.Enabled = true
+		next.PausedUntil = time.Time{}
+	}
+	_ = config.Save(a.cfgPath, next)
+	a.cfg = next
+
+	st := schedule.Evaluate(next, time.Now())
+	if st.InCurfew {
+		if a.mainWin != nil {
+			a.mainWin.Hide()
+		}
+		if a.enforcer != nil {
+			a.enforcer.Tick()
+		}
+	} else {
+		a.statusMsg = "Curfew resumed."
+	}
+	a.refreshTrayMenu()
 }
 
 func hasActiveOverride(cfg config.Config, now time.Time) bool {
@@ -661,16 +724,23 @@ func (a *lokiApp) submitPINGate() {
 	case pinActionEditSchedule:
 		a.syncFormFromConfig()
 		a.mode = modeEditSchedule
-	case pinActionToggleEnabled:
-		next := a.cfg
-		next.Enabled = !next.Enabled
-		if err := config.Save(a.cfgPath, next); err == nil {
-			a.cfg = next
-			if a.enforcer != nil {
-				a.enforcer.SetConfig(next)
-			}
+	case pinActionPause:
+		dur := a.pauseDuration
+		if dur <= 0 {
+			dur = 15 * time.Minute
 		}
+		var next config.Config
+		if a.enforcer != nil {
+			next = a.enforcer.PauseFor(dur)
+		} else {
+			next = a.cfg
+			next.Enabled = true
+			next.PausedUntil = time.Now().Add(dur)
+		}
+		_ = config.Save(a.cfgPath, next)
+		a.cfg = next
 		a.mode = modeSettings
+		a.statusMsg = fmt.Sprintf("Paused until %s.", next.PausedUntil.Format("15:04"))
 		a.refreshTrayMenu()
 	case pinActionUnlockTonight:
 		now := time.Now()

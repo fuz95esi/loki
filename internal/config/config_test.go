@@ -30,6 +30,7 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 		t.Fatalf("SetPIN: %v", err)
 	}
 	cfg.OverrideUntil = time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+	cfg.PausedUntil = time.Date(2026, 12, 16, 22, 30, 0, 0, time.UTC)
 
 	if err := Save(path, cfg); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -60,6 +61,9 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 	}
 	if !got.OverrideUntil.Equal(cfg.OverrideUntil) {
 		t.Fatalf("OverrideUntil mismatch: got %v want %v", got.OverrideUntil, cfg.OverrideUntil)
+	}
+	if !got.PausedUntil.Equal(cfg.PausedUntil) {
+		t.Fatalf("PausedUntil mismatch: got %v want %v", got.PausedUntil, cfg.PausedUntil)
 	}
 }
 

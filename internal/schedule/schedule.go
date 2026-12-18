@@ -13,6 +13,8 @@ import (
 type Status struct {
 	InCurfew    bool
 	Overridden  bool
+	Paused      bool
+	PausedUntil time.Time
 	WindowStart time.Time
 	WindowEnd   time.Time
 	WindowKey   string
@@ -85,7 +87,16 @@ func nextEnabledWindowStart(cfg config.Config, now time.Time) (time.Time, bool) 
 // Evaluate computes the curfew status for cfg at now.
 func Evaluate(cfg config.Config, now time.Time) Status {
 	if !cfg.Enabled {
-		return Status{Summary: "Paused"}
+		return Status{Paused: true, Summary: "Paused"}
+	}
+	if !cfg.PausedUntil.IsZero() && now.Before(cfg.PausedUntil) {
+		next, _ := nextEnabledWindowStart(cfg, now)
+		return Status{
+			Paused:      true,
+			PausedUntil: cfg.PausedUntil,
+			NextLock:    next,
+			Summary:     fmt.Sprintf("Paused until %s (%s)", cfg.PausedUntil.Format("15:04"), formatDurationShort(cfg.PausedUntil.Sub(now))),
+		}
 	}
 	if cfg.StartMinute == cfg.EndMinute {
 		return Status{Summary: "No schedule configured"}
@@ -147,7 +158,7 @@ func ShouldWarn(cfg config.Config, now time.Time, lastWarnedKey string) (bool, s
 	if now.Before(warnStart) || !now.Before(nextStart) {
 		return false, ""
 	}
-	if now.Before(cfg.OverrideUntil) {
+	if now.Before(cfg.OverrideUntil) || (!cfg.PausedUntil.IsZero() && now.Before(cfg.PausedUntil)) {
 		return false, ""
 	}
 	key := nextStart.Format("2006-01-02T15:04")

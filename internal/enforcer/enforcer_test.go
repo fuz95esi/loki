@@ -213,3 +213,42 @@ func TestEnforcerClearOverrideRelocks(t *testing.T) {
 		t.Fatalf("expected no lock before curfew start, lockCalls=%d locked=%v", locker.lockCalls, locker.locked)
 	}
 }
+
+func TestEnforcerTimedPauseAndExpiry(t *testing.T) {
+	loc := time.Local
+	clock := &fakeClock{now: time.Date(2026, 12, 16, 22, 10, 0, 0, loc)}
+	locker := &fakeLocker{}
+	prompts := &fakePrompts{}
+	e := New(clock, locker, nil, prompts, config.DefaultConfig())
+
+	updated := e.PauseFor(15 * time.Minute)
+	if updated.PausedUntil.IsZero() {
+		t.Fatalf("expected PausedUntil set")
+	}
+
+	// During 15m pause, Tick does not lock.
+	clock.Advance(10 * time.Minute)
+	e.Tick()
+	if locker.locked || locker.lockCalls != 0 {
+		t.Fatalf("expected no lock during pause, lockCalls=%d", locker.lockCalls)
+	}
+
+	// Once 15m expires, Tick locks immediately.
+	clock.Advance(5 * time.Minute)
+	e.Tick()
+	if !locker.locked || locker.lockCalls != 1 {
+		t.Fatalf("expected lock after pause expired, locked=%v lockCalls=%d", locker.locked, locker.lockCalls)
+	}
+
+	// ResumeNow clears pause early and locks immediately when inside curfew.
+	locker.locked = false
+	e.PauseFor(30 * time.Minute)
+	resumed := e.ResumeNow()
+	if !resumed.PausedUntil.IsZero() {
+		t.Fatalf("expected PausedUntil cleared on ResumeNow")
+	}
+	e.Tick()
+	if !locker.locked || locker.lockCalls != 2 {
+		t.Fatalf("expected immediate lock after ResumeNow, locked=%v lockCalls=%d", locker.locked, locker.lockCalls)
+	}
+}

@@ -245,3 +245,35 @@ func (e *Enforcer) ClearOverride() config.Config {
 	e.mu.Unlock()
 	return cfg
 }
+
+// PauseFor pauses curfew enforcement for duration d starting from now.
+func (e *Enforcer) PauseFor(d time.Duration) config.Config {
+	e.mu.Lock()
+	e.cfg.Enabled = true
+	e.cfg.PausedUntil = e.clock.Now().Add(d)
+	e.graceActive = false
+	e.graceRemaining = 0
+	e.wasInCurfew = false
+	e.lockCooldownUntil = time.Time{}
+	cfg := e.cfg
+	e.mu.Unlock()
+
+	if e.prompts != nil {
+		e.prompts.HideCurfewPrompt()
+	}
+	return cfg
+}
+
+// ResumeNow clears any active timed pause and re-enables curfew enforcement.
+func (e *Enforcer) ResumeNow() config.Config {
+	e.mu.Lock()
+	e.cfg.Enabled = true
+	e.cfg.PausedUntil = time.Time{}
+	e.graceActive = false
+	e.graceRemaining = 0
+	e.wasInCurfew = false
+	e.lockCooldownUntil = time.Time{}
+	cfg := e.cfg
+	e.mu.Unlock()
+	return cfg
+}
