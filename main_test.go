@@ -92,3 +92,28 @@ func TestEmergencyUnlockView(t *testing.T) {
 		t.Fatalf("expected modeConfirmUninstall confirmation screen, mode=%v texts=%q", a.mode, tt.Texts())
 	}
 }
+
+func TestRelockTonightWithoutPIN(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	if err := config.SetPIN(&cfg, "9999"); err != nil {
+		t.Fatal(err)
+	}
+	cfg.OverrideUntil = time.Now().Add(4 * time.Hour)
+	a := newLokiApp(cfgPath, dir, cfg)
+
+	tt := ui.NewTester(a.mainView, 500, 580)
+	if !tt.HasText("Re-lock Tonight") {
+		t.Fatalf("expected Re-lock Tonight card when override active, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Re-lock Tonight"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode == modePINGate {
+		t.Fatalf("Re-lock Tonight should not require PIN")
+	}
+	if !a.cfg.OverrideUntil.IsZero() {
+		t.Fatalf("expected OverrideUntil cleared, got %v", a.cfg.OverrideUntil)
+	}
+}

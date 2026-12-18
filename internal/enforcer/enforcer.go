@@ -232,3 +232,16 @@ func (e *Enforcer) GrantOverride(windowEnd time.Time) config.Config {
 	}
 	return cfg
 }
+
+// ClearOverride cancels any active override so curfew enforcement resumes immediately.
+func (e *Enforcer) ClearOverride() config.Config {
+	e.mu.Lock()
+	e.cfg.OverrideUntil = time.Time{}
+	e.graceActive = false
+	e.graceRemaining = 0
+	e.wasInCurfew = false
+	e.lockCooldownUntil = time.Time{}
+	cfg := e.cfg
+	e.mu.Unlock()
+	return cfg
+}

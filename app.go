@@ -451,7 +451,11 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 					a.requirePIN(pinActionToggleEnabled)
 				}
 
-				if actionCard(c, svgMoon, "Unlock Tonight", fmt.Sprintf("Skip until %s", schedule.FormatHHMM(a.cfg.EndMinute))) {
+				if hasActiveOverride(a.cfg, now) {
+					if actionCard(c, svgLock, "Re-lock Tonight", "Resume curfew now") {
+						a.relockTonight()
+					}
+				} else if actionCard(c, svgMoon, "Unlock Tonight", fmt.Sprintf("Skip until %s", schedule.FormatHHMM(a.cfg.EndMinute))) {
 					a.requirePIN(pinActionUnlockTonight)
 				}
 
@@ -611,6 +615,35 @@ func (a *lokiApp) pinActionDescription() string {
 	default:
 		return "Enter PIN to continue"
 	}
+}
+
+func hasActiveOverride(cfg config.Config, now time.Time) bool {
+	return !cfg.OverrideUntil.IsZero() && now.Before(cfg.OverrideUntil)
+}
+
+func (a *lokiApp) relockTonight() {
+	var next config.Config
+	if a.enforcer != nil {
+		next = a.enforcer.ClearOverride()
+	} else {
+		next = a.cfg
+		next.OverrideUntil = time.Time{}
+	}
+	_ = config.Save(a.cfgPath, next)
+	a.cfg = next
+
+	st := schedule.Evaluate(next, time.Now())
+	if st.InCurfew {
+		if a.mainWin != nil {
+			a.mainWin.Hide()
+		}
+		if a.enforcer != nil {
+			a.enforcer.Tick()
+		}
+	} else {
+		a.statusMsg = "Tonight's unlock cancelled."
+	}
+	a.refreshTrayMenu()
 }
 
 func (a *lokiApp) submitPINGate() {

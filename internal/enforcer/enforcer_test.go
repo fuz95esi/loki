@@ -180,3 +180,36 @@ func TestEnforcerGrantOverrideAndCurfewEnd(t *testing.T) {
 		t.Fatalf("expected curfew ended at 06:00: %+v", st)
 	}
 }
+
+func TestEnforcerClearOverrideRelocks(t *testing.T) {
+	loc := time.Local
+	clock := &fakeClock{now: time.Date(2026, 12, 16, 22, 10, 0, 0, loc)}
+	locker := &fakeLocker{}
+	prompts := &fakePrompts{}
+	e := New(clock, locker, nil, prompts, config.DefaultConfig())
+
+	st := e.Tick() // locks at 22:10
+	clock.Advance(5 * time.Second)
+	locker.locked = false
+	e.GrantOverride(st.WindowEnd)
+
+	// Re-lock tonight inside curfew -> next Tick locks immediately.
+	cleared := e.ClearOverride()
+	if !cleared.OverrideUntil.IsZero() {
+		t.Fatalf("expected OverrideUntil cleared")
+	}
+	e.Tick()
+	if locker.lockCalls != 2 || !locker.locked {
+		t.Fatalf("expected immediate relock after ClearOverride, lockCalls=%d locked=%v", locker.lockCalls, locker.locked)
+	}
+
+	// ClearOverride outside curfew simply re-arms without locking early.
+	clock.now = time.Date(2026, 12, 17, 21, 0, 0, 0, loc)
+	locker.locked = false
+	e.GrantOverride(time.Date(2026, 12, 18, 6, 0, 0, 0, loc))
+	e.ClearOverride()
+	e.Tick()
+	if locker.locked || locker.lockCalls != 2 {
+		t.Fatalf("expected no lock before curfew start, lockCalls=%d locked=%v", locker.lockCalls, locker.locked)
+	}
+}

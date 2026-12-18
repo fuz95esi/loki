@@ -194,12 +194,21 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 		mygo.Separator(),
 	}
 	if hasPIN {
-		items = append(items, &mygo.MenuItem{
-			Label: "Unlock Tonight...",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				a.requirePIN(pinActionUnlockTonight)
-			},
-		})
+		if hasActiveOverride(cfg, time.Now()) {
+			items = append(items, &mygo.MenuItem{
+				Label: "Re-lock Tonight",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.relockTonight()
+				},
+			})
+		} else {
+			items = append(items, &mygo.MenuItem{
+				Label: "Unlock Tonight...",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.requirePIN(pinActionUnlockTonight)
+				},
+			})
+		}
 	}
 	items = append(items,
 		&mygo.MenuItem{
