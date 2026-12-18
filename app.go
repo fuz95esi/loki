@@ -164,6 +164,7 @@ func (a *lokiApp) HideCurfewPrompt() {
 }
 
 func (a *lokiApp) mainView(c *ui.Context) {
+	applyLokiTheme(c)
 	switch a.mode {
 	case modeSetup:
 		a.viewSetupOrEdit(c, true)
@@ -369,6 +370,7 @@ func formatActiveDays(days [7]bool) string {
 
 func actionCard(c *ui.Context, icon *ui.SVG, title, subtitle string) bool {
 	t := c.Theme()
+	p := currentPalette(c)
 	card := ui.ButtonBase(c).
 		FillWidth().
 		Background(t.Surface).
@@ -379,7 +381,7 @@ func actionCard(c *ui.Context, icon *ui.SVG, title, subtitle string) bool {
 		Label(title).
 		Children(func() {
 			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Icon(c, icon).Size(18, 18).TextColor(t.Accent)
+				ui.Icon(c, icon).Size(18, 18).TextColor(p.iconAccent)
 				ui.Text(c, title).FontSize(14).Bold()
 				ui.Text(c, subtitle).FontSize(12).TextColor(t.TextMuted)
 			})
@@ -389,21 +391,22 @@ func actionCard(c *ui.Context, icon *ui.SVG, title, subtitle string) bool {
 
 func (a *lokiApp) viewSettings(c *ui.Context) {
 	t := c.Theme()
+	p := currentPalette(c)
 	now := time.Now()
 	st := schedule.Evaluate(a.cfg, now)
 
 	badgeText := "● Active"
-	badgeColor := t.Success
+	badgeColor := p.statusActive
 	switch {
 	case st.Paused || !a.cfg.Enabled:
 		badgeText = "○ Paused"
-		badgeColor = t.Warning
+		badgeColor = p.statusPaused
 	case st.InCurfew:
 		badgeText = "● Curfew"
-		badgeColor = t.Danger
+		badgeColor = p.statusCurfew
 	case st.Overridden:
 		badgeText = "● Unlocked"
-		badgeColor = t.Accent
+		badgeColor = p.statusUnlocked
 	}
 
 	ui.Scroll(c).Fill().Children(func() {
@@ -428,7 +431,7 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 					})
 				})
 				if a.statusMsg != "" {
-					ui.Text(c, a.statusMsg).FontSize(12).TextColor(t.Accent)
+					ui.Text(c, a.statusMsg).FontSize(12).TextColor(p.iconAccent)
 				}
 			})
 
@@ -566,7 +569,8 @@ func (a *lokiApp) viewConfirmUninstall(c *ui.Context) {
 
 func (a *lokiApp) viewPINGate(c *ui.Context) {
 	t := c.Theme()
-	iconColor := t.Accent
+	p := currentPalette(c)
+	iconColor := p.iconAccent
 	if a.pendingAction == pinActionUninstall {
 		iconColor = t.Danger
 	}
@@ -845,7 +849,7 @@ func (a *lokiApp) submitChangePIN() {
 }
 
 func (a *lokiApp) promptView(c *ui.Context) {
-	t := c.Theme()
+	t, _ := applyLokiTheme(c)
 	endStr := "morning"
 	if !a.promptWindowEnd.IsZero() {
 		endStr = a.promptWindowEnd.Format("15:04")
