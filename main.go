@@ -198,15 +198,23 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 		mygo.Separator(),
 	}
 	if hasPIN {
-		if isPaused(cfg, time.Now()) {
+		now := time.Now()
+		if isPaused(cfg, now) {
 			items = append(items, &mygo.MenuItem{
 				Label: "Resume Curfew",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					a.resumeCurfew()
 				},
 			})
+		} else {
+			items = append(items, &mygo.MenuItem{
+				Label: "Pause Curfew...",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.requirePIN(pinActionPause)
+				},
+			})
 		}
-		if hasActiveOverride(cfg, time.Now()) {
+		if hasActiveOverride(cfg, now) {
 			items = append(items, &mygo.MenuItem{
 				Label: "Re-lock Tonight",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
@@ -221,43 +229,57 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 				},
 			})
 		}
-	}
-	items = append(items,
-		&mygo.MenuItem{
-			Label: "Lock Screen Now",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				_ = macos.LockScreen()
+
+		items = append(items,
+			mygo.Separator(),
+			&mygo.MenuItem{
+				Label: "Schedule...",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.requirePIN(pinActionEditSchedule)
+				},
 			},
-		},
-		&mygo.MenuItem{
-			Label: "Settings...",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				if !config.HasPIN(a.cfg) {
-					a.openMainMode(modeSetup, pinActionNone)
-				} else {
+			&mygo.MenuItem{
+				Label: "Change PIN...",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.requirePIN(pinActionChangePIN)
+				},
+			},
+			&mygo.MenuItem{
+				Label: "Settings...",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					a.openMainMode(modeSettings, pinActionNone)
-				}
+				},
 			},
-		},
-		mygo.Separator(),
-		&mygo.MenuItem{
-			Label: "Quit Loki",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				if a.canQuitWithoutPIN() {
-					a.quitNow()
-				} else {
+			mygo.Separator(),
+			&mygo.MenuItem{
+				Label: "Quit Loki",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					a.requirePIN(pinActionQuit)
-				}
+				},
 			},
-		},
-	)
-	if hasPIN {
-		items = append(items, &mygo.MenuItem{
-			Label: "Uninstall...",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				a.requirePIN(pinActionUninstall)
+			&mygo.MenuItem{
+				Label: "Uninstall...",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.requirePIN(pinActionUninstall)
+				},
 			},
-		})
+		)
+	} else {
+		items = append(items,
+			&mygo.MenuItem{
+				Label: "Settings...",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.openMainMode(modeSetup, pinActionNone)
+				},
+			},
+			mygo.Separator(),
+			&mygo.MenuItem{
+				Label: "Quit Loki",
+				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					a.quitNow()
+				},
+			},
+		)
 	}
 	return mygo.NewMenu(items)
 }
