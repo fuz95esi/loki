@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	_ "embed"
 	"errors"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -17,6 +19,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"loki/internal/blocker"
 	"loki/internal/config"
 	"loki/internal/enforcer"
 	"loki/internal/macos"
@@ -51,7 +54,31 @@ func (mygoNotifier) Notify(title, body string) {
 
 func main() {
 	uninstallFlag := flag.Bool("uninstall", false, "Verify PIN (or matured 24h emergency unlock) and cleanly uninstall Loki")
+	blockerDaemonFlag := flag.Bool("blocker-daemon", false, "Run root /etc/hosts blocker daemon")
+	stateFlag := flag.String("state", "", "Path to Loki blocklist.json state file")
+	cleanHostsFlag := flag.Bool("clean-hosts", false, "Remove Loki managed entries from /etc/hosts")
 	flag.Parse()
+
+	if *cleanHostsFlag {
+		if err := blocker.CleanHosts(blocker.DefaultHostsPath, macos.FlushDNS); err != nil {
+			fmt.Fprintf(os.Stderr, "loki clean-hosts failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *blockerDaemonFlag {
+		if strings.TrimSpace(*stateFlag) == "" {
+			fmt.Fprintln(os.Stderr, "loki blocker-daemon requires --state")
+			os.Exit(1)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		if err := blocker.RunDaemon(ctx, *stateFlag, blocker.DefaultHostsPath, macos.FlushDNS); err != nil {
+			fmt.Fprintf(os.Stderr, "loki blocker-daemon failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	cfgDir, err := config.DefaultConfigDir()
 	if err != nil {
@@ -85,6 +112,9 @@ func main() {
 	}
 
 	a := newLokiApp(cfgPath, cfgDir, cfg)
+	if config.HasPIN(a.cfg) {
+		a.syncBlocklist()
+	}
 	enf := enforcer.New(realClock{}, macLocker{}, mygoNotifier{}, a, cfg)
 	a.enforcer = enf
 
@@ -226,24 +256,39 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 			})
 		}
 
+		if hasBlockedSites(cfg) || isSitesPaused(cfg, now) {
+			blockerInstalled := a.isBlockerInstalled != nil && a.isBlockerInstalled()
+			items = append(items, mygo.Separator())
+			if isSitesPaused(cfg, now) {
+				items = append(items, &mygo.MenuItem{
+					Label: "Resume Site Blocking",
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.resumeSites()
+					},
+				})
+			} else {
+				items = append(items, &mygo.MenuItem{
+					Label:    "Pause Site Blocking...",
+					Disabled: !blockerInstalled,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						a.requirePIN(pinActionPauseSites)
+					},
+				})
+			}
+		}
+
 		items = append(items,
 			mygo.Separator(),
 			&mygo.MenuItem{
-				Label: "Schedule...",
+				Label: "Settings...",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					a.requirePIN(pinActionEditSchedule)
+					a.openMainMode(modeSettings, pinActionNone)
 				},
 			},
 			&mygo.MenuItem{
 				Label: "Change PIN...",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					a.requirePIN(pinActionChangePIN)
-				},
-			},
-			&mygo.MenuItem{
-				Label: "Settings...",
-				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					a.openMainMode(modeSettings, pinActionNone)
 				},
 			},
 			mygo.Separator(),
@@ -332,6 +377,11 @@ func runCLIUninstall(cfgDir, cfgPath string) error {
 		}
 		if !config.VerifyPIN(cfg, pin) {
 			return errors.New("incorrect PIN")
+		}
+	}
+	if macos.IsBlockerDaemonInstalled() {
+		if err := macos.UninstallBlockerDaemon(); err != nil {
+			return err
 		}
 	}
 	plistPath, _ := macos.PlistPath()

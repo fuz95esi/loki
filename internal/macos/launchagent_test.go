@@ -90,3 +90,46 @@ func TestScheduleCleanUninstallTempFiles(t *testing.T) {
 		t.Fatalf("expected cfgDir to be removed, stat err=%v", err)
 	}
 }
+
+func TestRenderBlockerPlistAndAppleScriptEscape(t *testing.T) {
+	data, err := RenderBlockerPlist(BlockerHelperPath, "/Users/example/Library/Application Support/Loki/blocklist.json")
+	if err != nil {
+		t.Fatalf("RenderBlockerPlist: %v", err)
+	}
+	s := string(data)
+	for _, want := range []string{
+		"<string>com.loki.blocker</string>",
+		"<string>/Library/PrivilegedHelperTools/com.loki.blocker</string>",
+		"<string>--blocker-daemon</string>",
+		"<string>--state</string>",
+		"<string>/Users/example/Library/Application Support/Loki/blocklist.json</string>",
+		"<key>KeepAlive</key>",
+		"<true/>",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("blocker plist missing %q:\n%s", want, s)
+		}
+	}
+
+	// XML escaping for special characters
+	escaped, err := RenderBlockerPlist(BlockerHelperPath, "/Users/example/A&B/blocklist.json")
+	if err != nil {
+		t.Fatalf("RenderBlockerPlist escape: %v", err)
+	}
+	if !strings.Contains(string(escaped), "/Users/example/A&amp;B/blocklist.json") {
+		t.Fatalf("expected XML-escaped ampersand:\n%s", string(escaped))
+	}
+
+	if _, err := RenderBlockerPlist("", "/tmp/state.json"); err == nil {
+		t.Fatalf("expected error for empty helperPath")
+	}
+	if _, err := RenderBlockerPlist(BlockerHelperPath, ""); err == nil {
+		t.Fatalf("expected error for empty statePath")
+	}
+
+	gotEsc := escapeAppleScriptString(`echo "hi" \ there`)
+	wantEsc := `echo \"hi\" \\ there`
+	if gotEsc != wantEsc {
+		t.Fatalf("escapeAppleScriptString = %q, want %q", gotEsc, wantEsc)
+	}
+}

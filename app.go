@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"loki/internal/blocker"
 	"loki/internal/config"
 	"loki/internal/enforcer"
 	"loki/internal/macos"
@@ -36,6 +37,10 @@ const (
 	pinActionUnlockTonight
 	pinActionChangePIN
 	pinActionCancelEmergency
+	pinActionPauseSites
+	pinActionDisablePreset
+	pinActionRemoveDomain
+	pinActionDisableBlocker
 	pinActionQuit
 	pinActionUninstall
 )
@@ -50,11 +55,22 @@ type lokiApp struct {
 	tray      *mygo.Tray
 
 	mode          screenMode
+	activeTab     int
 	pendingAction pinAction
 	pauseDuration time.Duration
 	pinInput      string
 	pinError      string
-	statusMsg     string
+
+	// Websites tab state & hooks
+	domainInput        string
+	domainError        string
+	pendingPresetID    string
+	pendingDomain      string
+	blockerBusy        bool
+	blockerError       string
+	isBlockerInstalled func() bool
+	installBlocker     func() error
+	uninstallBlocker   func() error
 
 	// Setup / Edit form fields
 	startInput string
@@ -77,10 +93,19 @@ var dayLabels = [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
 
 func newLokiApp(cfgPath, cfgDir string, cfg config.Config) *lokiApp {
 	a := &lokiApp{
-		cfgPath:       cfgPath,
-		cfgDir:        cfgDir,
-		cfg:           cfg,
-		pauseDuration: 15 * time.Minute,
+		cfgPath:            cfgPath,
+		cfgDir:             cfgDir,
+		cfg:                cfg,
+		pauseDuration:      15 * time.Minute,
+		isBlockerInstalled: macos.IsBlockerDaemonInstalled,
+		uninstallBlocker:   macos.UninstallBlockerDaemon,
+	}
+	a.installBlocker = func() error {
+		execPath, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		return macos.InstallBlockerDaemon(execPath, blocker.StatePath(a.cfgDir))
 	}
 	a.syncFormFromConfig()
 	if !config.HasPIN(cfg) {
@@ -107,7 +132,7 @@ func (a *lokiApp) openMainMode(m screenMode, action pinAction) {
 	a.pinInput = ""
 	a.pinError = ""
 	a.formError = ""
-	a.statusMsg = ""
+	a.blockerError = ""
 	if m == modeSetup || m == modeEditSchedule {
 		a.syncFormFromConfig()
 	}
@@ -123,7 +148,7 @@ func (a *lokiApp) requirePIN(action pinAction) {
 		a.openMainMode(modeSetup, pinActionNone)
 		return
 	}
-	if action == pinActionPause {
+	if action == pinActionPause || action == pinActionPauseSites {
 		a.pauseDuration = 15 * time.Minute
 	}
 	a.openMainMode(modePINGate, action)
@@ -191,12 +216,13 @@ func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 	}
 
 	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().Gap(16).Padding(20).Children(func() {
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(560).Gap(16).Padding(20).Children(func() {
+				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				if src := appIconSource(); src != nil {
-					ui.Image(c, src).Size(36, 36)
+					ui.Image(c, src).Size(36, 36).Shrink(0)
 				}
-				ui.Column(c).Gap(2).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Text(c, title).FontSize(20).Bold()
 					ui.Text(c, subtitle).FontSize(12).TextColor(t.TextMuted)
 				})
@@ -251,6 +277,7 @@ func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 				if ui.PrimaryButton(c, btnLabel).Clicked() {
 					a.submitSetupOrEdit(isSetup)
 				}
+			})
 			})
 		})
 	})
@@ -333,7 +360,6 @@ func (a *lokiApp) submitSetupOrEdit(isSetup bool) {
 		}
 	} else {
 		a.mode = modeSettings
-		a.statusMsg = "Schedule updated."
 	}
 	a.refreshTrayMenu()
 }
@@ -366,6 +392,30 @@ func formatActiveDays(days [7]bool) string {
 		}
 	}
 	return strings.Join(active, ", ")
+}
+
+func tabPillSwitcher(c *ui.Context, selected *int, labels ...string) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+		parts := ui.SegmentedBase(c, selected, len(labels))
+		parts.Track.Padding(4).Gap(4).Radius(999).Background(t.Surface).Border(1, t.Border).Children(func() {
+			for i, label := range labels {
+				idx := i
+				lbl := label
+				seg := parts.Segment(idx).Center().MinWidth(124).PaddingX(24).PaddingY(9).Radius(999).Cursor(ui.CursorPointer)
+				if idx == *selected {
+					seg.Background(t.Accent)
+					seg.Children(func() {
+						ui.Text(c, lbl).FontSize(14).Bold().TextColor(t.AccentText)
+					})
+				} else {
+					seg.Children(func() {
+						ui.Text(c, lbl).FontSize(14).TextColor(t.TextMuted)
+					})
+				}
+			}
+		})
+	})
 }
 
 func actionCard(c *ui.Context, icon *ui.SVG, title, subtitle string) bool {
@@ -410,127 +460,130 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 	}
 
 	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().Gap(16).Padding(20).Children(func() {
-			// Hero status card
-			ui.Column(c).FillWidth().Gap(8).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
-				ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
-					if src := appIconSource(); src != nil {
-						ui.Image(c, src).Size(44, 44)
-					}
-					ui.Column(c).FillWidth().Gap(3).Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "Loki").FontSize(18).Bold()
-							ui.Text(c, badgeText).FontSize(12).Bold().TextColor(badgeColor)
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(560).Gap(16).Padding(20).Children(func() {
+				tabPillSwitcher(c, &a.activeTab, "Curfew", "Websites")
+
+			if a.activeTab == 1 {
+				a.viewWebsitesTab(c, now)
+			} else {
+				// Hero status card
+				ui.Column(c).FillWidth().MinHeight(92).Justify(ui.Center).Gap(8).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
+					ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
+						if src := appIconSource(); src != nil {
+							ui.Image(c, src).Size(44, 44).Shrink(0)
+						}
+						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, "Loki").FontSize(18).Bold()
+								ui.Text(c, badgeText).FontSize(12).Bold().TextColor(badgeColor)
+							})
+							ui.Text(c, st.Summary).FontSize(13).TextColor(t.TextMuted)
+							ui.Text(c, fmt.Sprintf("%s – %s · %dm warning · %s",
+								schedule.FormatHHMM(a.cfg.StartMinute),
+								schedule.FormatHHMM(a.cfg.EndMinute),
+								a.cfg.WarnMinutes,
+								formatActiveDays(a.cfg.Days))).FontSize(12).TextColor(t.TextMuted)
 						})
-						ui.Text(c, st.Summary).FontSize(13).TextColor(t.TextMuted)
-						ui.Text(c, fmt.Sprintf("%s – %s · %dm warning · %s",
-							schedule.FormatHHMM(a.cfg.StartMinute),
-							schedule.FormatHHMM(a.cfg.EndMinute),
-							a.cfg.WarnMinutes,
-							formatActiveDays(a.cfg.Days))).FontSize(12).TextColor(t.TextMuted)
 					})
 				})
-				if a.statusMsg != "" {
-					ui.Text(c, a.statusMsg).FontSize(12).TextColor(p.iconAccent)
-				}
-			})
 
-			// Controls grid
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Controls").FontSize(12).Bold().TextColor(t.TextMuted)
-				ui.Icon(c, svgLock).Size(12, 12).TextColor(t.TextMuted)
-			})
-			ui.Grid(c).Columns(2).Gap(10).Children(func() {
-				if actionCard(c, svgCalendar, "Schedule", fmt.Sprintf("%s – %s",
-					schedule.FormatHHMM(a.cfg.StartMinute),
-					schedule.FormatHHMM(a.cfg.EndMinute))) {
-					a.requirePIN(pinActionEditSchedule)
-				}
-
-				if isPaused(a.cfg, now) {
-					pauseSub := "Turn curfew back on"
-					if !a.cfg.PausedUntil.IsZero() && now.Before(a.cfg.PausedUntil) {
-						pauseSub = fmt.Sprintf("Paused until %s", a.cfg.PausedUntil.Format("15:04"))
+				// Controls grid
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "Controls").FontSize(12).Bold().TextColor(t.TextMuted)
+					ui.Icon(c, svgLock).Size(12, 12).TextColor(t.TextMuted)
+				})
+				ui.Grid(c).Columns(2).Gap(10).Children(func() {
+					if actionCard(c, svgCalendar, "Schedule", fmt.Sprintf("%s – %s",
+						schedule.FormatHHMM(a.cfg.StartMinute),
+						schedule.FormatHHMM(a.cfg.EndMinute))) {
+						a.requirePIN(pinActionEditSchedule)
 					}
-					if actionCard(c, svgPlay, "Resume Curfew", pauseSub) {
-						a.resumeCurfew()
-					}
-				} else {
-					if actionCard(c, svgPause, "Pause Curfew", "15m, 30m, or 1h") {
-						a.requirePIN(pinActionPause)
-					}
-				}
 
-				if hasActiveOverride(a.cfg, now) {
-					if actionCard(c, svgLock, "Re-lock Tonight", "Resume curfew now") {
-						a.relockTonight()
+					if isPaused(a.cfg, now) {
+						pauseSub := "Turn curfew back on"
+						if !a.cfg.PausedUntil.IsZero() && now.Before(a.cfg.PausedUntil) {
+							pauseSub = fmt.Sprintf("Paused until %s", a.cfg.PausedUntil.Format("15:04"))
+						}
+						if actionCard(c, svgPlay, "Resume Curfew", pauseSub) {
+							a.resumeCurfew()
+						}
+					} else {
+						if actionCard(c, svgPause, "Pause Curfew", "15m, 30m, or 1h") {
+							a.requirePIN(pinActionPause)
+						}
 					}
-				} else if actionCard(c, svgMoon, "Unlock Tonight", fmt.Sprintf("Skip until %s", schedule.FormatHHMM(a.cfg.EndMinute))) {
-					a.requirePIN(pinActionUnlockTonight)
-				}
 
-				if actionCard(c, svgKey, "Change PIN", "Update partner code") {
-					a.requirePIN(pinActionChangePIN)
-				}
-			})
+					if hasActiveOverride(a.cfg, now) {
+						if actionCard(c, svgLock, "Re-lock Tonight", "Resume curfew now") {
+							a.relockTonight()
+						}
+					} else if actionCard(c, svgMoon, "Unlock Tonight", fmt.Sprintf("Skip until %s", schedule.FormatHHMM(a.cfg.EndMinute))) {
+						a.requirePIN(pinActionUnlockTonight)
+					}
 
-			// Recovery section
-			ui.Text(c, "Recovery").FontSize(12).Bold().TextColor(t.TextMuted)
-			ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(14).Children(func() {
-				if a.cfg.EmergencyUnlockAt.IsZero() {
-					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, svgShield).Size(18, 18).TextColor(t.TextMuted)
-						ui.Column(c).Gap(2).Children(func() {
-							ui.Text(c, "Forgot PIN?").FontSize(13).Bold()
-							ui.Text(c, "Starts a 24-hour unlock timer").FontSize(12).TextColor(t.TextMuted)
-						})
-						ui.Spacer(c)
-						if ui.Button(c, "Start 24h Timer").Clicked() {
-							next := a.cfg
-							config.StartEmergencyUnlock(&next, now)
-							if err := config.Save(a.cfgPath, next); err == nil {
-								a.cfg = next
-								if a.enforcer != nil {
-									a.enforcer.SetConfig(next)
+					if actionCard(c, svgKey, "Change PIN", "Update partner code") {
+						a.requirePIN(pinActionChangePIN)
+					}
+				})
+
+				// Recovery section
+				ui.Text(c, "Recovery").FontSize(12).Bold().TextColor(t.TextMuted)
+				ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(14).Children(func() {
+					if a.cfg.EmergencyUnlockAt.IsZero() {
+						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, svgShield).Size(18, 18).TextColor(t.TextMuted)
+							ui.Column(c).Gap(2).Children(func() {
+								ui.Text(c, "Forgot PIN?").FontSize(13).Bold()
+								ui.Text(c, "Starts a 24-hour unlock timer").FontSize(12).TextColor(t.TextMuted)
+							})
+							ui.Spacer(c)
+							if ui.Button(c, "Start 24h Timer").Clicked() {
+								next := a.cfg
+								config.StartEmergencyUnlock(&next, now)
+								if err := config.Save(a.cfgPath, next); err == nil {
+									a.cfg = next
+									if a.enforcer != nil {
+										a.enforcer.SetConfig(next)
+									}
 								}
-								a.statusMsg = "24-hour emergency timer started."
-							}
-						}
-					})
-				} else if config.EmergencyUnlockReady(a.cfg, now) {
-					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, svgShield).Size(18, 18).TextColor(t.Accent)
-						ui.Column(c).Gap(2).Children(func() {
-							ui.Text(c, "Emergency Unlock Ready").FontSize(13).Bold()
-							ui.Text(c, "Reset your PIN or uninstall now").FontSize(12).TextColor(t.TextMuted)
-						})
-						ui.Spacer(c)
-						ui.Row(c).Gap(8).Children(func() {
-							if ui.PrimaryButton(c, "Reset PIN").Clicked() {
-								a.openMainMode(modeChangePIN, pinActionNone)
-							}
-							if dangerButton(c, "Uninstall").Clicked() {
-								a.mode = modeConfirmUninstall
 							}
 						})
-					})
-				} else {
-					rem := config.EmergencyUnlockRemaining(a.cfg, now)
-					hours := int(rem.Hours())
-					mins := int(rem.Minutes()) % 60
-					ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, svgShield).Size(18, 18).TextColor(t.Warning)
-						ui.Column(c).Gap(2).Children(func() {
-							ui.Text(c, "Emergency Unlock").FontSize(13).Bold()
-							ui.Text(c, fmt.Sprintf("Ready in %dh %02dm", hours, mins)).FontSize(12).TextColor(t.TextMuted)
+					} else if config.EmergencyUnlockReady(a.cfg, now) {
+						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, svgShield).Size(18, 18).TextColor(t.Accent)
+							ui.Column(c).Gap(2).Children(func() {
+								ui.Text(c, "Emergency Unlock Ready").FontSize(13).Bold()
+								ui.Text(c, "Reset your PIN or uninstall now").FontSize(12).TextColor(t.TextMuted)
+							})
+							ui.Spacer(c)
+							ui.Row(c).Gap(8).Children(func() {
+								if ui.PrimaryButton(c, "Reset PIN").Clicked() {
+									a.openMainMode(modeChangePIN, pinActionNone)
+								}
+								if dangerButton(c, "Uninstall").Clicked() {
+									a.mode = modeConfirmUninstall
+								}
+							})
 						})
-						ui.Spacer(c)
-						if ui.Button(c, "Cancel").Clicked() {
-							a.requirePIN(pinActionCancelEmergency)
-						}
-					})
-				}
-			})
+					} else {
+						rem := config.EmergencyUnlockRemaining(a.cfg, now)
+						hours := int(rem.Hours())
+						mins := int(rem.Minutes()) % 60
+						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, svgShield).Size(18, 18).TextColor(t.Warning)
+							ui.Column(c).Gap(2).Children(func() {
+								ui.Text(c, "Emergency Unlock").FontSize(13).Bold()
+								ui.Text(c, fmt.Sprintf("Ready in %dh %02dm", hours, mins)).FontSize(12).TextColor(t.TextMuted)
+							})
+							ui.Spacer(c)
+							if ui.Button(c, "Cancel").Clicked() {
+								a.requirePIN(pinActionCancelEmergency)
+							}
+						})
+					}
+				})
+			}
 
 			// Footer actions
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
@@ -541,7 +594,321 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 					a.requirePIN(pinActionUninstall)
 				}
 			})
+			})
 		})
+	})
+}
+
+func (a *lokiApp) viewWebsitesTab(c *ui.Context, now time.Time) {
+	t := c.Theme()
+	p := currentPalette(c)
+	installed := a.isBlockerInstalled != nil && a.isBlockerInstalled()
+	siteCount := len(a.cfg.BlockedPresets) + len(a.cfg.BlockedDomains)
+	paused := isSitesPaused(a.cfg, now)
+
+	badgeText := "○ Not enabled"
+	badgeColor := t.TextMuted
+	if installed {
+		switch {
+		case paused:
+			badgeText = "○ Paused"
+			badgeColor = p.statusPaused
+		case siteCount > 0:
+			badgeText = "● Active"
+			badgeColor = p.statusActive
+		default:
+			badgeText = "○ Idle"
+			badgeColor = t.TextMuted
+		}
+	}
+
+	// Hero status card
+	ui.Column(c).FillWidth().MinHeight(92).Justify(ui.Center).Gap(8).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
+		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
+			if src := appIconSource(); src != nil {
+				ui.Image(c, src).Size(44, 44).Shrink(0)
+			}
+			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "Bloki").FontSize(18).Bold()
+					ui.Text(c, badgeText).FontSize(12).Bold().TextColor(badgeColor)
+				})
+				switch {
+				case !installed:
+					ui.Text(c, "Block distracting websites across your Mac").FontSize(13).TextColor(t.TextMuted)
+					ui.Text(c, "Requires your Mac password once to enable").FontSize(12).TextColor(t.TextMuted)
+				case paused:
+					rem := time.Until(a.cfg.SitesPausedUntil)
+					mins := int(rem.Minutes()) + 1
+					if mins < 1 {
+						mins = 1
+					}
+					ui.Text(c, fmt.Sprintf("Paused until %s (%dm left)", a.cfg.SitesPausedUntil.Format("15:04"), mins)).FontSize(13).TextColor(t.TextMuted)
+					ui.Text(c, "PIN required to unblock").FontSize(12).TextColor(t.TextMuted)
+				case siteCount > 0:
+					ui.Text(c, fmt.Sprintf("Blocking %d %s", siteCount, pluralize(siteCount, "site", "sites"))).FontSize(13).TextColor(t.TextMuted)
+					ui.Text(c, "PIN required to unblock").FontSize(12).TextColor(t.TextMuted)
+				default:
+					ui.Text(c, "No sites blocked yet").FontSize(13).TextColor(t.TextMuted)
+					ui.Text(c, "PIN required to unblock").FontSize(12).TextColor(t.TextMuted)
+				}
+			})
+			if !installed {
+				btnLabel := "Enable"
+				if a.blockerBusy {
+					btnLabel = "Installing..."
+				}
+				btn := ui.PrimaryButton(c, btnLabel).Shrink(0)
+				if a.blockerBusy {
+					btn.Disabled(true)
+				}
+				if btn.Clicked() && !a.blockerBusy {
+					a.startEnableBlocker()
+				}
+			} else {
+				ui.Row(c).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
+					if a.blockerBusy {
+						ui.Button(c, "Disabling...").Disabled(true)
+					} else {
+						if paused {
+							if ui.PrimaryButton(c, "Resume Now").Clicked() {
+								a.resumeSites()
+							}
+						} else if siteCount > 0 {
+							if ui.Button(c, "Pause...").Clicked() {
+								a.requirePIN(pinActionPauseSites)
+							}
+						}
+						if ui.Button(c, "Disable").Clicked() {
+							a.requirePIN(pinActionDisableBlocker)
+						}
+					}
+				})
+			}
+		})
+		if a.blockerError != "" {
+			ui.Text(c, a.blockerError).FontSize(12).TextColor(t.Danger)
+		}
+	})
+
+	// Popular Sites presets
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "Popular Sites").FontSize(12).Bold().TextColor(t.TextMuted)
+		ui.Icon(c, svgLock).Size(12, 12).TextColor(t.TextMuted)
+	})
+	ui.Grid(c).Columns(2).Gap(8).Children(func() {
+		for _, preset := range blocker.Presets {
+			pr := preset
+			wasOn := hasPreset(a.cfg, pr.ID)
+			on := wasOn
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(10).Children(func() {
+				ui.Text(c, pr.Name).FontSize(13)
+				ui.Spacer(c)
+				ui.Switch(c, &on).Label("Toggle " + pr.Name)
+			})
+			if on != wasOn {
+				if on {
+					a.enablePreset(pr.ID)
+				} else {
+					a.pendingPresetID = pr.ID
+					a.requirePIN(pinActionDisablePreset)
+				}
+			}
+		}
+	})
+
+	// Custom Domains
+	ui.Text(c, "Custom Domains").FontSize(12).Bold().TextColor(t.TextMuted)
+	ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(14).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c, &a.domainInput).Label("Domain").Placeholder("example.com").FillWidth().OnSubmit(func() {
+				a.addCustomDomain()
+			})
+			if ui.PrimaryButton(c, "Add").Clicked() {
+				a.addCustomDomain()
+			}
+		})
+		if a.domainError != "" {
+			ui.Text(c, a.domainError).FontSize(12).TextColor(t.Danger)
+		}
+		if len(a.cfg.BlockedDomains) == 0 {
+			ui.Text(c, "No custom domains added yet.").FontSize(12).TextColor(t.TextMuted)
+		} else {
+			for _, dom := range a.cfg.BlockedDomains {
+				d := dom
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, d).FontSize(13)
+					ui.Spacer(c)
+					if ui.Button(c, "Remove").Label("Remove " + d).Clicked() {
+						a.pendingDomain = d
+						a.requirePIN(pinActionRemoveDomain)
+					}
+				})
+			}
+		}
+	})
+}
+
+func pluralize(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
+
+func hasBlockedSites(cfg config.Config) bool {
+	return len(cfg.BlockedPresets) > 0 || len(cfg.BlockedDomains) > 0
+}
+
+func isSitesPaused(cfg config.Config, now time.Time) bool {
+	return !cfg.SitesPausedUntil.IsZero() && now.Before(cfg.SitesPausedUntil)
+}
+
+func hasPreset(cfg config.Config, id string) bool {
+	for _, p := range cfg.BlockedPresets {
+		if p == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *lokiApp) saveAndSyncSites(next config.Config) {
+	if err := config.Save(a.cfgPath, next); err != nil {
+		a.blockerError = fmt.Sprintf("Failed to save: %v", err)
+		return
+	}
+	a.cfg = next
+	if a.enforcer != nil {
+		a.enforcer.SetConfig(next)
+	}
+	a.syncBlocklist()
+	a.refreshTrayMenu()
+}
+
+func (a *lokiApp) syncBlocklist() {
+	if a.cfgDir == "" {
+		return
+	}
+	hosts := blocker.ResolveHosts(a.cfg.BlockedPresets, a.cfg.BlockedDomains)
+	_ = blocker.SaveState(blocker.StatePath(a.cfgDir), blocker.DesiredState{
+		Hosts:       hosts,
+		PausedUntil: a.cfg.SitesPausedUntil,
+	})
+}
+
+func (a *lokiApp) enablePreset(id string) {
+	if hasPreset(a.cfg, id) {
+		return
+	}
+	next := a.cfg
+	next.BlockedPresets = append(append([]string(nil), a.cfg.BlockedPresets...), id)
+	a.blockerError = ""
+	a.saveAndSyncSites(next)
+}
+
+func (a *lokiApp) disablePreset(id string) {
+	next := a.cfg
+	filtered := make([]string, 0, len(a.cfg.BlockedPresets))
+	for _, p := range a.cfg.BlockedPresets {
+		if p != id {
+			filtered = append(filtered, p)
+		}
+	}
+	next.BlockedPresets = filtered
+	a.saveAndSyncSites(next)
+}
+
+func (a *lokiApp) addCustomDomain() {
+	norm, err := blocker.NormalizeDomain(a.domainInput)
+	if err != nil {
+		a.domainError = err.Error()
+		return
+	}
+	for _, existing := range a.cfg.BlockedDomains {
+		if existing == norm {
+			a.domainError = "Domain is already blocked."
+			return
+		}
+	}
+	a.domainError = ""
+	a.domainInput = ""
+	next := a.cfg
+	next.BlockedDomains = append(append([]string(nil), a.cfg.BlockedDomains...), norm)
+	a.blockerError = ""
+	a.saveAndSyncSites(next)
+}
+
+func (a *lokiApp) removeCustomDomain(domain string) {
+	next := a.cfg
+	filtered := make([]string, 0, len(a.cfg.BlockedDomains))
+	for _, d := range a.cfg.BlockedDomains {
+		if d != domain {
+			filtered = append(filtered, d)
+		}
+	}
+	next.BlockedDomains = filtered
+	a.saveAndSyncSites(next)
+}
+
+func (a *lokiApp) resumeSites() {
+	next := a.cfg
+	next.SitesPausedUntil = time.Time{}
+	a.saveAndSyncSites(next)
+}
+
+func (a *lokiApp) runBlockerTask(op func() error, onSuccess func()) {
+	if op == nil {
+		return
+	}
+	a.blockerBusy = true
+	a.blockerError = ""
+
+	run := func() {
+		err := op()
+		update := func() {
+			a.blockerBusy = false
+			if err != nil {
+				a.blockerError = err.Error()
+			} else {
+				a.blockerError = ""
+				onSuccess()
+			}
+		}
+		if a.mainWin != nil {
+			a.mainWin.Update(update)
+		} else {
+			update()
+		}
+	}
+
+	if a.mainWin != nil {
+		go run()
+	} else {
+		run()
+	}
+}
+
+func (a *lokiApp) startEnableBlocker() {
+	a.runBlockerTask(a.installBlocker, func() {
+		a.syncBlocklist()
+		a.refreshTrayMenu()
+	})
+}
+
+func (a *lokiApp) startDisableBlocker() {
+	a.runBlockerTask(a.uninstallBlocker, func() {
+		next := a.cfg
+		next.SitesPausedUntil = time.Time{}
+		_ = config.Save(a.cfgPath, next)
+		a.cfg = next
+		if a.enforcer != nil {
+			a.enforcer.SetConfig(next)
+		}
+		if a.cfgDir != "" {
+			_ = os.Remove(blocker.StatePath(a.cfgDir))
+		}
+		a.refreshTrayMenu()
 	})
 }
 
@@ -578,7 +945,7 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 		ui.Icon(c, svgLock).Size(24, 24).TextColor(iconColor)
 		ui.Text(c, "Enter Partner PIN").FontSize(18).Bold()
 		ui.Text(c, a.pinActionDescription()).FontSize(13).TextColor(t.TextMuted)
-		if a.pendingAction == pinActionPause {
+		if a.pendingAction == pinActionPause || a.pendingAction == pinActionPauseSites {
 			if a.pauseDuration == 0 {
 				a.pauseDuration = 15 * time.Minute
 			}
@@ -621,7 +988,9 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 			switch a.pendingAction {
 			case pinActionUninstall:
 				confirmClicked = dangerButton(c, "Uninstall").Clicked()
-			case pinActionPause:
+			case pinActionDisableBlocker:
+				confirmClicked = ui.PrimaryButton(c, "Disable").Clicked()
+			case pinActionPause, pinActionPauseSites:
 				confirmClicked = ui.PrimaryButton(c, "Pause").Clicked()
 			default:
 				confirmClicked = ui.PrimaryButton(c, "Confirm").Clicked()
@@ -639,6 +1008,17 @@ func (a *lokiApp) pinActionDescription() string {
 		return "Edit curfew schedule"
 	case pinActionPause:
 		return "Choose a duration and enter the partner PIN"
+	case pinActionPauseSites:
+		return "Pause website blocking and enter the partner PIN"
+	case pinActionDisablePreset:
+		if p, ok := blocker.FindPreset(a.pendingPresetID); ok {
+			return fmt.Sprintf("Unblock %s", p.Name)
+		}
+		return "Unblock site"
+	case pinActionRemoveDomain:
+		return fmt.Sprintf("Remove %s from blocklist", a.pendingDomain)
+	case pinActionDisableBlocker:
+		return "Disable website blocking and remove the system helper"
 	case pinActionUnlockTonight:
 		return "Unlock for tonight"
 	case pinActionChangePIN:
@@ -678,8 +1058,6 @@ func (a *lokiApp) resumeCurfew() {
 		if a.enforcer != nil {
 			a.enforcer.Tick()
 		}
-	} else {
-		a.statusMsg = "Curfew resumed."
 	}
 	a.refreshTrayMenu()
 }
@@ -707,8 +1085,6 @@ func (a *lokiApp) relockTonight() {
 		if a.enforcer != nil {
 			a.enforcer.Tick()
 		}
-	} else {
-		a.statusMsg = "Tonight's unlock cancelled."
 	}
 	a.refreshTrayMenu()
 }
@@ -744,7 +1120,6 @@ func (a *lokiApp) submitPINGate() {
 		_ = config.Save(a.cfgPath, next)
 		a.cfg = next
 		a.mode = modeSettings
-		a.statusMsg = fmt.Sprintf("Paused until %s.", next.PausedUntil.Format("15:04"))
 		a.refreshTrayMenu()
 	case pinActionUnlockTonight:
 		now := time.Now()
@@ -771,7 +1146,6 @@ func (a *lokiApp) submitPINGate() {
 		_ = config.Save(a.cfgPath, next)
 		a.cfg = next
 		a.mode = modeSettings
-		a.statusMsg = fmt.Sprintf("Unlocked until %s.", until.Format("15:04"))
 		a.refreshTrayMenu()
 	case pinActionChangePIN:
 		a.newPIN = ""
@@ -787,7 +1161,28 @@ func (a *lokiApp) submitPINGate() {
 			a.enforcer.SetConfig(next)
 		}
 		a.mode = modeSettings
-		a.statusMsg = "Emergency countdown cancelled."
+	case pinActionPauseSites:
+		dur := a.pauseDuration
+		if dur <= 0 {
+			dur = 15 * time.Minute
+		}
+		next := a.cfg
+		next.SitesPausedUntil = time.Now().Add(dur)
+		a.mode = modeSettings
+		a.saveAndSyncSites(next)
+	case pinActionDisablePreset:
+		id := a.pendingPresetID
+		a.pendingPresetID = ""
+		a.mode = modeSettings
+		a.disablePreset(id)
+	case pinActionRemoveDomain:
+		dom := a.pendingDomain
+		a.pendingDomain = ""
+		a.mode = modeSettings
+		a.removeCustomDomain(dom)
+	case pinActionDisableBlocker:
+		a.mode = modeSettings
+		a.startDisableBlocker()
 	case pinActionQuit:
 		a.quitNow()
 	case pinActionUninstall:
@@ -845,7 +1240,6 @@ func (a *lokiApp) submitChangePIN() {
 	a.confirmPIN = ""
 	a.formError = ""
 	a.mode = modeSettings
-	a.statusMsg = "PIN updated."
 }
 
 func (a *lokiApp) promptView(c *ui.Context) {
@@ -898,6 +1292,13 @@ func (a *lokiApp) submitCurfewPromptPIN() {
 }
 
 func (a *lokiApp) performUninstall() {
+	if a.isBlockerInstalled != nil && a.isBlockerInstalled() && a.uninstallBlocker != nil {
+		if err := a.uninstallBlocker(); err != nil {
+			a.mode = modeSettings
+			a.blockerError = fmt.Sprintf("Uninstall cancelled: %v", err)
+			return
+		}
+	}
 	plistPath, _ := macos.PlistPath()
 	var appBundle string
 	if execPath, err := os.Executable(); err == nil {

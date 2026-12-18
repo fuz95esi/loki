@@ -67,6 +67,46 @@ func TestSaveLoadRoundtrip(t *testing.T) {
 	}
 }
 
+func TestConfigWebsiteFieldsAndBackwardCompat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	// Legacy config without website fields loads cleanly.
+	legacy := `{"enabled":true,"start_minute":1320,"end_minute":360,"warn_minutes":5,"days":[true,true,true,true,true,true,true]}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotLegacy, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if len(gotLegacy.BlockedPresets) != 0 || len(gotLegacy.BlockedDomains) != 0 || !gotLegacy.SitesPausedUntil.IsZero() {
+		t.Fatalf("expected empty website fields for legacy config, got %+v", gotLegacy)
+	}
+
+	cfg := DefaultConfig()
+	cfg.BlockedPresets = []string{"x", "reddit"}
+	cfg.BlockedDomains = []string{"example.com"}
+	cfg.SitesPausedUntil = time.Date(2026, 12, 18, 22, 15, 0, 0, time.UTC)
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load saved: %v", err)
+	}
+	if len(got.BlockedPresets) != 2 || got.BlockedPresets[0] != "x" || got.BlockedPresets[1] != "reddit" {
+		t.Fatalf("BlockedPresets mismatch: %v", got.BlockedPresets)
+	}
+	if len(got.BlockedDomains) != 1 || got.BlockedDomains[0] != "example.com" {
+		t.Fatalf("BlockedDomains mismatch: %v", got.BlockedDomains)
+	}
+	if !got.SitesPausedUntil.Equal(cfg.SitesPausedUntil) {
+		t.Fatalf("SitesPausedUntil mismatch: got %v want %v", got.SitesPausedUntil, cfg.SitesPausedUntil)
+	}
+}
+
 func TestPINValidationAndVerification(t *testing.T) {
 	cfg := DefaultConfig()
 	if HasPIN(cfg) {

@@ -34,6 +34,9 @@ type Config struct {
 	OverrideUntil     time.Time `json:"override_until,omitempty"`
 	PausedUntil       time.Time `json:"paused_until,omitempty"`
 	EmergencyUnlockAt time.Time `json:"emergency_unlock_at,omitempty"`
+	BlockedPresets    []string  `json:"blocked_presets,omitempty"`
+	BlockedDomains    []string  `json:"blocked_domains,omitempty"`
+	SitesPausedUntil  time.Time `json:"sites_paused_until,omitempty"`
 }
 
 // DefaultConfig returns a default 22:00-06:00 everyday curfew config without a PIN.
