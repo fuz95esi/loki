@@ -173,28 +173,24 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 	st := schedule.Evaluate(cfg, time.Now())
 	hasPIN := config.HasPIN(cfg)
 
-	statusText := "Setup Required"
+	statusTitle := "Setup Required"
+	statusSubtitle := "Open Settings to configure"
 	if hasPIN {
+		statusSubtitle = st.Summary
 		switch {
 		case st.Paused:
-			if !st.PausedUntil.IsZero() {
-				statusText = fmt.Sprintf("○ Paused · Until %s", st.PausedUntil.Format("15:04"))
-			} else {
-				statusText = "○ Paused"
-			}
+			statusTitle = "○ Paused"
 		case st.InCurfew:
-			statusText = fmt.Sprintf("● Curfew · Until %s", schedule.FormatHHMM(cfg.EndMinute))
+			statusTitle = "● Curfew"
 		case st.Overridden:
-			statusText = fmt.Sprintf("● Unlocked · Until %s", schedule.FormatHHMM(cfg.EndMinute))
-		case !st.NextLock.IsZero():
-			statusText = fmt.Sprintf("● Active · Locks %s", schedule.FormatHHMM(cfg.StartMinute))
+			statusTitle = "● Unlocked"
 		default:
-			statusText = "● Active"
+			statusTitle = "● Active"
 		}
 	}
 
 	items := []*mygo.MenuItem{
-		{ID: "status", Label: statusText, Disabled: true},
+		{ID: "status", Label: statusTitle, Subtitle: statusSubtitle, Disabled: true},
 		mygo.Separator(),
 	}
 	if hasPIN {
