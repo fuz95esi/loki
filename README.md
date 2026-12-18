@@ -1,4 +1,4 @@
-<h1><img src="resources/icon.png" alt="Loki" width="40" align="absmiddle" />&nbsp; Loki</h1>
+<h1><img src="resources/icon.png" alt="Loki" width="80" align="absmiddle" />&nbsp; Loki</h1>
 
 A lightweight macOS Menu Bar curfew app, built as an alternative to Apple's Screen Time app—which I found caused horrible prolonged CPU spikes when unlocking. At your scheduled bedtime, Loki simply triggers the macOS Lock Screen and keeps it locked until morning, without sleeping your Mac.
 
