@@ -160,7 +160,7 @@ func main() {
 		a.promptWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:         "Loki — Curfew Active",
 			Width:         420,
-			Height:        300,
+			Height:        316,
 			DisableResize: true,
 			AlwaysOnTop:   true,
 			Hidden:        true,

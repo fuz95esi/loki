@@ -983,7 +983,9 @@ func dangerButton(c *ui.Context, label string) ui.Element {
 func (a *lokiApp) viewConfirmUninstall(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Center().Gap(14).Padding(24).Children(func() {
-		ui.Icon(c, svgShield).Size(24, 24).TextColor(t.Danger)
+		if src := appIconSource(); src != nil {
+			ui.Image(c, src).Size(40, 40).Shrink(0)
+		}
 		ui.Text(c, "Uninstall Loki?").FontSize(18).Bold()
 		ui.Text(c, "This removes Loki, its login agent, and all saved settings.").FontSize(13).TextColor(t.TextMuted)
 		ui.Row(c).Gap(10).Children(func() {
@@ -1003,11 +1005,6 @@ func (a *lokiApp) canUseOTPForPending() bool {
 
 func (a *lokiApp) viewPINGate(c *ui.Context) {
 	t := c.Theme()
-	p := currentPalette(c)
-	iconColor := p.iconAccent
-	if a.pendingAction == pinActionUninstall || a.pendingAction == pinActionRemoveTOTP {
-		iconColor = t.Danger
-	}
 	allowOTP := a.canUseOTPForPending()
 	heading := "Enter PIN"
 	inputLabel := "PIN"
@@ -1019,7 +1016,9 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 	}
 
 	ui.Column(c).Fill().Center().Gap(14).Padding(24).Children(func() {
-		ui.Icon(c, svgLock).Size(24, 24).TextColor(iconColor)
+		if src := appIconSource(); src != nil {
+			ui.Image(c, src).Size(40, 40).Shrink(0)
+		}
 		ui.Text(c, heading).FontSize(18).Bold()
 		ui.Text(c, a.pinActionDescription()).FontSize(13).TextColor(t.TextMuted)
 		if a.pendingAction == pinActionPause || a.pendingAction == pinActionPauseSites {
@@ -1431,6 +1430,9 @@ func (a *lokiApp) submitSetupTOTP() {
 func (a *lokiApp) viewChangePIN(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Center().Gap(14).Padding(24).Children(func() {
+		if src := appIconSource(); src != nil {
+			ui.Image(c, src).Size(40, 40).Shrink(0)
+		}
 		ui.Text(c, "Set New PIN").FontSize(20).Bold()
 		ui.TextInput(c, &a.newPIN).Password().Label("New PIN").Placeholder("••••").Width(220)
 		ui.TextInput(c, &a.confirmPIN).Password().Label("Confirm PIN").Placeholder("••••").Width(220).OnSubmit(func() {
@@ -1513,7 +1515,9 @@ func (a *lokiApp) promptView(c *ui.Context) {
 	}
 
 	ui.Column(c).Fill().Center().Gap(12).Padding(20).Children(func() {
-		ui.Icon(c, svgLock).Size(24, 24).TextColor(t.Danger)
+		if src := appIconSource(); src != nil {
+			ui.Image(c, src).Size(40, 40).Shrink(0)
+		}
 		ui.Text(c, "Curfew Active").FontSize(18).Bold()
 		ui.Text(c, fmt.Sprintf("Locking screen in %ds...", a.promptSeconds)).TextColor(t.Danger).Bold()
 		ui.Row(c).Gap(6).Children(func() {
