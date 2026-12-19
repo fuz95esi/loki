@@ -303,10 +303,13 @@ func TestTrayMenuLayout(t *testing.T) {
 		return out
 	}
 
-	// Without blocked sites: no Schedule..., no Pause Site Blocking...
+	// Without blocked sites: no Schedule..., no Pause Site Blocking..., Skip Curfew... present
 	gotNoSites := labels(a.buildTrayMenu())
 	if slices.Contains(gotNoSites, "Schedule...") {
 		t.Fatalf("Schedule... should be removed from tray menu: %v", gotNoSites)
+	}
+	if !slices.Contains(gotNoSites, "Skip Curfew...") || slices.Contains(gotNoSites, "Unlock Tonight...") {
+		t.Fatalf("expected Skip Curfew... instead of Unlock Tonight...: %v", gotNoSites)
 	}
 	if slices.Contains(gotNoSites, "Pause Site Blocking...") {
 		t.Fatalf("Pause Site Blocking... should not appear with no blocked sites: %v", gotNoSites)
@@ -395,5 +398,92 @@ func TestDisableWebsiteBlocking(t *testing.T) {
 	}
 	if !tt.HasText("Enable") || !tt.HasText("○ Not enabled") {
 		t.Fatalf("expected pre-enabled state in UI, texts=%q", tt.Texts())
+	}
+}
+
+func TestCurfewPromptPauseAndSkip(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	if err := config.SetPIN(&cfg, "9999"); err != nil {
+		t.Fatal(err)
+	}
+	a := newLokiApp(cfgPath, dir, cfg)
+	a.promptWindowEnd = time.Date(2026, 12, 19, 6, 0, 0, 0, time.Local)
+	a.promptSeconds = 18
+
+	tt := ui.NewTester(a.promptView, 420, 300)
+	for _, want := range []string{"15 min", "30 min", "1 hour", "Skip Curfew", "Unlock for 15 min"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q on curfew prompt, texts=%q", want, tt.Texts())
+		}
+	}
+
+	// Wrong PIN shows error and leaves PausedUntil and OverrideUntil zero.
+	if err := tt.Click("PIN"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("0000")
+	if err := tt.Click("Unlock for 15 min"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Incorrect PIN.") {
+		t.Fatalf("expected Incorrect PIN. error, texts=%q", tt.Texts())
+	}
+	if !a.cfg.PausedUntil.IsZero() || !a.cfg.OverrideUntil.IsZero() {
+		t.Fatalf("expected no pause or override after wrong PIN")
+	}
+
+	// Valid PIN with default 15 min sets PausedUntil ~15m ahead.
+	if err := tt.Click("PIN"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("9999")
+	if err := tt.Click("Unlock for 15 min"); err != nil {
+		t.Fatal(err)
+	}
+	rem15 := time.Until(a.cfg.PausedUntil)
+	if rem15 < 14*time.Minute || rem15 > 16*time.Minute || !a.cfg.OverrideUntil.IsZero() {
+		t.Fatalf("expected ~15m pause and no override, rem=%v override=%v", rem15, a.cfg.OverrideUntil)
+	}
+
+	// Select 30 min -> button updates and sets PausedUntil ~30m ahead.
+	a.cfg.PausedUntil = time.Time{}
+	if err := tt.Click("30 min"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Unlock for 30 min") {
+		t.Fatalf("expected Unlock for 30 min button, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("PIN"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("9999")
+	if err := tt.Click("Unlock for 30 min"); err != nil {
+		t.Fatal(err)
+	}
+	rem30 := time.Until(a.cfg.PausedUntil)
+	if rem30 < 29*time.Minute || rem30 > 31*time.Minute {
+		t.Fatalf("expected ~30m pause, got %v", rem30)
+	}
+
+	// Select Skip Curfew -> button updates and sets OverrideUntil to promptWindowEnd.
+	a.cfg.PausedUntil = time.Time{}
+	if err := tt.Click("Skip Curfew"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Skip Until 06:00") {
+		t.Fatalf("expected Skip Until 06:00 button, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("PIN"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("9999")
+	if err := tt.Click("Skip Until 06:00"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.cfg.OverrideUntil.Equal(a.promptWindowEnd) || !a.cfg.PausedUntil.IsZero() {
+		t.Fatalf("expected OverrideUntil=%v and PausedUntil=zero, got override=%v paused=%v",
+			a.promptWindowEnd, a.cfg.OverrideUntil, a.cfg.PausedUntil)
 	}
 }

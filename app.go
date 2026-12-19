@@ -82,11 +82,12 @@ type lokiApp struct {
 	formError  string
 
 	// Curfew active prompt fields
-	promptPIN        string
-	promptError      string
-	promptWindowEnd  time.Time
-	promptSeconds    int
-	quitAuthorized   bool
+	promptPIN       string
+	promptError     string
+	promptWindowEnd time.Time
+	promptSeconds   int
+	promptDuration  time.Duration
+	quitAuthorized  bool
 }
 
 var dayLabels = [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
@@ -97,6 +98,7 @@ func newLokiApp(cfgPath, cfgDir string, cfg config.Config) *lokiApp {
 		cfgDir:             cfgDir,
 		cfg:                cfg,
 		pauseDuration:      15 * time.Minute,
+		promptDuration:     15 * time.Minute,
 		isBlockerInstalled: macos.IsBlockerDaemonInstalled,
 		uninstallBlocker:   macos.UninstallBlockerDaemon,
 	}
@@ -161,6 +163,7 @@ func (a *lokiApp) ShowCurfewPrompt(windowEnd time.Time, secondsLeft int) {
 	a.promptWin.Update(func() {
 		a.promptWindowEnd = windowEnd
 		a.promptSeconds = secondsLeft
+		a.promptDuration = 15 * time.Minute
 		a.promptPIN = ""
 		a.promptError = ""
 	})
@@ -518,7 +521,7 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 						if actionCard(c, svgLock, "Re-lock Tonight", "Resume curfew now") {
 							a.relockTonight()
 						}
-					} else if actionCard(c, svgMoon, "Unlock Tonight", fmt.Sprintf("Skip until %s", schedule.FormatHHMM(a.cfg.EndMinute))) {
+					} else if actionCard(c, svgMoon, "Skip Curfew", fmt.Sprintf("Until %s", schedule.FormatHHMM(a.cfg.EndMinute))) {
 						a.requirePIN(pinActionUnlockTonight)
 					}
 
@@ -992,6 +995,8 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 				confirmClicked = ui.PrimaryButton(c, "Disable").Clicked()
 			case pinActionPause, pinActionPauseSites:
 				confirmClicked = ui.PrimaryButton(c, "Pause").Clicked()
+			case pinActionUnlockTonight:
+				confirmClicked = ui.PrimaryButton(c, "Skip Curfew").Clicked()
 			default:
 				confirmClicked = ui.PrimaryButton(c, "Confirm").Clicked()
 			}
@@ -1020,7 +1025,7 @@ func (a *lokiApp) pinActionDescription() string {
 	case pinActionDisableBlocker:
 		return "Disable website blocking and remove the system helper"
 	case pinActionUnlockTonight:
-		return "Unlock for tonight"
+		return "Skip curfew tonight"
 	case pinActionChangePIN:
 		return "Change partner PIN"
 	case pinActionCancelEmergency:
@@ -1248,18 +1253,52 @@ func (a *lokiApp) promptView(c *ui.Context) {
 	if !a.promptWindowEnd.IsZero() {
 		endStr = a.promptWindowEnd.Format("15:04")
 	}
+
+	options := []struct {
+		label string
+		dur   time.Duration
+	}{
+		{"15 min", 15 * time.Minute},
+		{"30 min", 30 * time.Minute},
+		{"1 hour", time.Hour},
+		{"Skip Curfew", 0},
+	}
+
+	submitLabel := fmt.Sprintf("Skip Until %s", endStr)
+	switch a.promptDuration {
+	case 15 * time.Minute:
+		submitLabel = "Unlock for 15 min"
+	case 30 * time.Minute:
+		submitLabel = "Unlock for 30 min"
+	case time.Hour:
+		submitLabel = "Unlock for 1 hour"
+	}
+
 	ui.Column(c).Fill().Center().Gap(12).Padding(20).Children(func() {
 		ui.Icon(c, svgLock).Size(24, 24).TextColor(t.Danger)
 		ui.Text(c, "Curfew Active").FontSize(18).Bold()
 		ui.Text(c, fmt.Sprintf("Locking screen in %ds...", a.promptSeconds)).TextColor(t.Danger).Bold()
-		ui.TextInput(c, &a.promptPIN).Password().Placeholder("Enter PIN to unlock").Width(220).OnSubmit(func() {
+		ui.Row(c).Gap(6).Children(func() {
+			for _, opt := range options {
+				var clicked bool
+				if a.promptDuration == opt.dur {
+					clicked = ui.PrimaryButton(c, opt.label).Clicked()
+				} else {
+					clicked = ui.Button(c, opt.label).Clicked()
+				}
+				if clicked {
+					a.promptDuration = opt.dur
+				}
+			}
+		})
+		ui.TextInput(c, &a.promptPIN).Password().Label("PIN").Placeholder("Enter PIN to unlock").Width(220).OnSubmit(func() {
 			a.submitCurfewPromptPIN()
 		})
 		if a.promptError != "" {
 			ui.Text(c, a.promptError).TextColor(t.Danger)
 		}
 		ui.Row(c).Gap(10).Children(func() {
-			if ui.PrimaryButton(c, fmt.Sprintf("Unlock Until %s", endStr)).Clicked() {
+			if ui.PrimaryButton(c, submitLabel).Clicked() {
 				a.submitCurfewPromptPIN()
 			}
 			if ui.Button(c, "Lock Now").Clicked() {
@@ -1279,14 +1318,36 @@ func (a *lokiApp) submitCurfewPromptPIN() {
 	}
 	a.promptPIN = ""
 	a.promptError = ""
-	until := a.promptWindowEnd
-	if until.IsZero() {
-		until = time.Now().Add(8 * time.Hour)
-	}
-	if a.enforcer != nil {
-		next := a.enforcer.GrantOverride(until)
+
+	if a.promptDuration > 0 {
+		var next config.Config
+		if a.enforcer != nil {
+			next = a.enforcer.PauseFor(a.promptDuration)
+		} else {
+			next = a.cfg
+			next.Enabled = true
+			next.PausedUntil = time.Now().Add(a.promptDuration)
+		}
 		_ = config.Save(a.cfgPath, next)
 		a.cfg = next
+	} else {
+		until := a.promptWindowEnd
+		if until.IsZero() {
+			until = time.Now().Add(8 * time.Hour)
+		}
+		var next config.Config
+		if a.enforcer != nil {
+			next = a.enforcer.GrantOverride(until)
+		} else {
+			next = a.cfg
+			next.OverrideUntil = until
+		}
+		_ = config.Save(a.cfgPath, next)
+		a.cfg = next
+	}
+
+	if a.mainWin != nil {
+		a.mainWin.Update(func() {})
 	}
 	a.refreshTrayMenu()
 }

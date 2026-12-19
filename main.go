@@ -159,8 +159,8 @@ func main() {
 
 		a.promptWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:         "Loki — Curfew Active",
-			Width:         400,
-			Height:        250,
+			Width:         420,
+			Height:        300,
 			DisableResize: true,
 			AlwaysOnTop:   true,
 			Hidden:        true,
@@ -249,7 +249,7 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 			})
 		} else {
 			items = append(items, &mygo.MenuItem{
-				Label: "Unlock Tonight...",
+				Label: "Skip Curfew...",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					a.requirePIN(pinActionUnlockTonight)
 				},

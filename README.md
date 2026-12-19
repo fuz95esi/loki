@@ -14,8 +14,8 @@ Loki lives in your macOS Menu Bar and starts automatically when you log in.
 
 * **5 minutes before curfew:** You get a notification to save your work.
 * **At curfew start:** Loki immediately triggers the macOS Lock Screen (`⌃⌘Q` style).
-* **If you log back in during curfew:** A 20-second countdown prompt appears. Enter the PIN to unlock for the rest of the night, or the screen locks again.
-* **Pause or Unlock:** Use **Pause Curfew** to pause for **15 min**, **30 min**, or **1 hour**, or **Unlock Tonight** to skip the rest of the night. You can re-engage early anytime with **Resume Curfew** or **Re-lock Tonight** (no PIN needed).
+* **If you log back in during curfew:** A 20-second countdown prompt appears. Choose a timed pause (**15 min**, **30 min**, **1 hour**) or **Skip Curfew** and enter the PIN, or the screen locks again.
+* **Pause or Skip:** Use **Pause Curfew** to pause for **15 min**, **30 min**, or **1 hour**, or **Skip Curfew** to skip the rest of the night. You can re-engage early anytime with **Resume Curfew** or **Re-lock Tonight** (no PIN needed).
 * **PIN-protected controls:** Changing the schedule, pausing, unlocking, changing the PIN, quitting, or uninstalling all require the PIN—even during the day.
 
 ## Website Blocking (Optional)
