@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"loki/internal/totp"
 )
 
 func TestSaveLoadRoundtrip(t *testing.T) {
@@ -170,5 +172,57 @@ func TestEmergencyUnlockLifecycle(t *testing.T) {
 	CancelEmergencyUnlock(&cfg)
 	if EmergencyUnlockReady(cfg, now.Add(25*time.Hour)) {
 		t.Fatalf("expected not ready after cancel")
+	}
+}
+
+func TestTOTPAuthAndReplayProtection(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := SetPIN(&cfg, "4321"); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := totp.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetTOTP(&cfg, secret)
+	if !HasTOTP(cfg) {
+		t.Fatalf("expected HasTOTP=true")
+	}
+
+	now := time.Unix(1_700_000_010, 0).UTC()
+	code, step, err := totp.CodeAt(secret, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Disallowed when allowOTP=false (permanent/admin action).
+	if ok, _ := VerifyAuth(&cfg, code, false, now); ok {
+		t.Fatalf("expected OTP rejected when allowOTP=false")
+	}
+
+	// PIN works regardless of allowOTP.
+	if ok, usedOTP := VerifyAuth(&cfg, "4321", false, now); !ok || usedOTP {
+		t.Fatalf("expected PIN accepted with usedOTP=false, got ok=%v usedOTP=%v", ok, usedOTP)
+	}
+
+	// Allowed when allowOTP=true; advances TOTPLastUsedStep and blocks replay.
+	if ok, usedOTP := VerifyAuth(&cfg, code, true, now); !ok || !usedOTP {
+		t.Fatalf("expected OTP accepted, got ok=%v usedOTP=%v", ok, usedOTP)
+	}
+	if cfg.TOTPLastUsedStep != step {
+		t.Fatalf("expected TOTPLastUsedStep=%d, got %d", step, cfg.TOTPLastUsedStep)
+	}
+	if ok, _ := VerifyAuth(&cfg, code, true, now); ok {
+		t.Fatalf("expected replay of same OTP step rejected")
+	}
+
+	// Clearing TOTP disables OTP auth.
+	ClearTOTP(&cfg)
+	if HasTOTP(cfg) {
+		t.Fatalf("expected HasTOTP=false after ClearTOTP")
+	}
+	nextCode, _, _ := totp.CodeAt(secret, now.Add(totp.Period*time.Second))
+	if ok, _ := VerifyAuth(&cfg, nextCode, true, now.Add(totp.Period*time.Second)); ok {
+		t.Fatalf("expected OTP rejected after ClearTOTP")
 	}
 }

@@ -6,7 +6,7 @@ A lightweight macOS Menu Bar curfew app, built as an alternative to Apple's Scre
 
 1. Copy `Loki.app` into `/Applications`.
 2. Open **Loki** from Applications.
-3. On first launch, set your curfew hours (default **22:00 – 06:00**) and have someone else (like your partner) enter a **PIN**.
+3. On first launch, set your curfew hours (default **22:00 – 06:00**) and have someone you trust enter a **PIN**.
 
 Loki lives in your macOS Menu Bar and starts automatically when you log in.
 
@@ -14,9 +14,16 @@ Loki lives in your macOS Menu Bar and starts automatically when you log in.
 
 * **5 minutes before curfew:** You get a notification to save your work.
 * **At curfew start:** Loki immediately triggers the macOS Lock Screen (`⌃⌘Q` style).
-* **If you log back in during curfew:** A 20-second countdown prompt appears. Choose a timed pause (**15 min**, **30 min**, **1 hour**) or **Skip Curfew** and enter the PIN, or the screen locks again.
+* **If you log back in during curfew:** A 20-second countdown prompt appears. Choose a timed pause (**15 min**, **30 min**, **1 hour**) or **Skip Curfew** and enter the PIN (or an **OTP Code** if enabled), or the screen locks again.
 * **Pause or Skip:** Use **Pause Curfew** to pause for **15 min**, **30 min**, or **1 hour**, or **Skip Curfew** to skip the rest of the night. You can re-engage early anytime with **Resume Curfew** or **Re-lock Tonight** (no PIN needed).
-* **PIN-protected controls:** Changing the schedule, pausing, unlocking, changing the PIN, quitting, or uninstalling all require the PIN—even during the day.
+* **PIN-protected controls:** Changing the schedule, editing permanent settings, changing the PIN, quitting, or uninstalling all require the PIN—even during the day.
+
+## OTP Code (Optional)
+
+In **Settings... → Curfew → OTP Code**, click **Set Up** and enter your PIN to link an authenticator app or password manager by scanning the QR code (or copying the setup key):
+
+* **Temporary overrides only:** 6-digit OTP codes work for **Pause Curfew**, **Skip Curfew**, **Pause Site Blocking**, and the **Curfew Active** prompt—so someone you trust can send you a short-lived code without sharing the permanent PIN.
+* **Single-use per window:** Each OTP code can only be used once, and permanent changes (editing the schedule, unblocking sites, disabling Website Blocking, changing the PIN, removing OTP Code, quitting, or uninstalling) still require the **PIN**.
 
 ## Website Blocking (Optional)
 

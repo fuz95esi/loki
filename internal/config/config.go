@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"loki/internal/totp"
 )
 
 const (
@@ -37,6 +39,8 @@ type Config struct {
 	BlockedPresets    []string  `json:"blocked_presets,omitempty"`
 	BlockedDomains    []string  `json:"blocked_domains,omitempty"`
 	SitesPausedUntil  time.Time `json:"sites_paused_until,omitempty"`
+	TOTPSecret        string    `json:"totp_secret,omitempty"`
+	TOTPLastUsedStep  int64     `json:"totp_last_used_step,omitempty"`
 }
 
 // DefaultConfig returns a default 22:00-06:00 everyday curfew config without a PIN.
@@ -171,6 +175,38 @@ func VerifyPIN(cfg Config, pin string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare(actual, expected) == 1
+}
+
+// HasTOTP reports whether a TOTP secret is configured.
+func HasTOTP(cfg Config) bool {
+	return totp.NormalizeSecret(cfg.TOTPSecret) != ""
+}
+
+// SetTOTP stores a normalized TOTP secret on cfg and resets replay tracking.
+func SetTOTP(cfg *Config, secret string) {
+	cfg.TOTPSecret = totp.NormalizeSecret(secret)
+	cfg.TOTPLastUsedStep = 0
+}
+
+// ClearTOTP removes the configured TOTP secret and replay tracking.
+func ClearTOTP(cfg *Config) {
+	cfg.TOTPSecret = ""
+	cfg.TOTPLastUsedStep = 0
+}
+
+// VerifyAuth checks input against the PIN, and if allowOTP is true and TOTP is enabled,
+// against a single-use OTP code (updating TOTPLastUsedStep on match).
+func VerifyAuth(cfg *Config, input string, allowOTP bool, now time.Time) (ok bool, usedOTP bool) {
+	if VerifyPIN(*cfg, input) {
+		return true, false
+	}
+	if allowOTP && HasTOTP(*cfg) {
+		if step, matched := totp.Verify(cfg.TOTPSecret, input, now, totp.DefaultSkew, cfg.TOTPLastUsedStep); matched {
+			cfg.TOTPLastUsedStep = step
+			return true, true
+		}
+	}
+	return false, false
 }
 
 // StartEmergencyUnlock schedules a 24-hour emergency unlock if one is not already active.

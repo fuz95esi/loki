@@ -15,6 +15,7 @@ import (
 	"loki/internal/enforcer"
 	"loki/internal/macos"
 	"loki/internal/schedule"
+	"loki/internal/totp"
 )
 
 type screenMode int
@@ -24,6 +25,7 @@ const (
 	modeSettings
 	modeEditSchedule
 	modeChangePIN
+	modeSetupTOTP
 	modePINGate
 	modeConfirmUninstall
 )
@@ -36,6 +38,8 @@ const (
 	pinActionPause
 	pinActionUnlockTonight
 	pinActionChangePIN
+	pinActionSetupTOTP
+	pinActionRemoveTOTP
 	pinActionCancelEmergency
 	pinActionPauseSites
 	pinActionDisablePreset
@@ -44,6 +48,15 @@ const (
 	pinActionQuit
 	pinActionUninstall
 )
+
+func actionAllowsOTP(action pinAction) bool {
+	switch action {
+	case pinActionPause, pinActionUnlockTonight, pinActionPauseSites:
+		return true
+	default:
+		return false
+	}
+}
 
 type lokiApp struct {
 	cfgPath   string
@@ -88,6 +101,15 @@ type lokiApp struct {
 	promptSeconds   int
 	promptDuration  time.Duration
 	quitAuthorized  bool
+
+	// OTP Code setup fields
+	totpSetupSecret string
+	totpSetupQR     ui.ImageSource
+	totpVerifyCode  string
+	totpError       string
+	totpCopied      bool
+	totpShowKey     bool
+	copyClipboard   func(string)
 }
 
 var dayLabels = [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
@@ -101,6 +123,9 @@ func newLokiApp(cfgPath, cfgDir string, cfg config.Config) *lokiApp {
 		promptDuration:     15 * time.Minute,
 		isBlockerInstalled: macos.IsBlockerDaemonInstalled,
 		uninstallBlocker:   macos.UninstallBlockerDaemon,
+		copyClipboard: func(s string) {
+			mygo.Clipboard.WriteText(s)
+		},
 	}
 	a.installBlocker = func() error {
 		execPath, err := os.Executable()
@@ -200,6 +225,8 @@ func (a *lokiApp) mainView(c *ui.Context) {
 		a.viewSetupOrEdit(c, false)
 	case modeChangePIN:
 		a.viewChangePIN(c)
+	case modeSetupTOTP:
+		a.viewSetupTOTP(c)
 	case modePINGate:
 		a.viewPINGate(c)
 	case modeConfirmUninstall:
@@ -215,7 +242,7 @@ func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 	subtitle := "Changes take effect immediately."
 	if isSetup {
 		title = "Welcome to Loki"
-		subtitle = "Set your curfew hours and a partner PIN."
+		subtitle = "Set your curfew hours and a PIN."
 	}
 
 	ui.Scroll(c).Fill().Children(func() {
@@ -249,7 +276,7 @@ func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 
 			if isSetup {
 				ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
-					ui.Text(c, "Partner PIN").FontSize(13).Bold()
+					ui.Text(c, "Set a PIN").FontSize(13).Bold()
 					ui.Text(c, "Minimum 4 characters. Required for all changes.").FontSize(12).TextColor(t.TextMuted)
 					ui.Row(c).Gap(12).Children(func() {
 						ui.TextInput(c, &a.newPIN).Password().Label("PIN").Placeholder("••••").Width(180)
@@ -525,8 +552,41 @@ func (a *lokiApp) viewSettings(c *ui.Context) {
 						a.requirePIN(pinActionUnlockTonight)
 					}
 
-					if actionCard(c, svgKey, "Change PIN", "Update partner code") {
+					if actionCard(c, svgKey, "Change PIN", "Update your PIN") {
 						a.requirePIN(pinActionChangePIN)
+					}
+				})
+
+				// OTP Code section
+				ui.Text(c, "OTP Code").FontSize(12).Bold().TextColor(t.TextMuted)
+				ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(14).Children(func() {
+					if !config.HasTOTP(a.cfg) {
+						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, svgQR).Size(18, 18).TextColor(t.TextMuted)
+							ui.Column(c).Gap(2).Children(func() {
+								ui.Text(c, "Authenticator App").FontSize(13).Bold()
+								ui.Text(c, "Use 6-digit OTP codes for temporary pauses").FontSize(12).TextColor(t.TextMuted)
+							})
+							ui.Spacer(c)
+							if ui.Button(c, "Set Up").Clicked() {
+								a.requirePIN(pinActionSetupTOTP)
+							}
+						})
+					} else {
+						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, svgQR).Size(18, 18).TextColor(p.iconAccent)
+							ui.Column(c).Gap(2).Children(func() {
+								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+									ui.Text(c, "Authenticator App").FontSize(13).Bold()
+									ui.Text(c, "● Enabled").FontSize(12).Bold().TextColor(p.statusActive)
+								})
+								ui.Text(c, "Works for pauses and skipping curfew").FontSize(12).TextColor(t.TextMuted)
+							})
+							ui.Spacer(c)
+							if ui.Button(c, "Remove").Clicked() {
+								a.requirePIN(pinActionRemoveTOTP)
+							}
+						})
 					}
 				})
 
@@ -937,16 +997,30 @@ func (a *lokiApp) viewConfirmUninstall(c *ui.Context) {
 	})
 }
 
+func (a *lokiApp) canUseOTPForPending() bool {
+	return config.HasTOTP(a.cfg) && actionAllowsOTP(a.pendingAction)
+}
+
 func (a *lokiApp) viewPINGate(c *ui.Context) {
 	t := c.Theme()
 	p := currentPalette(c)
 	iconColor := p.iconAccent
-	if a.pendingAction == pinActionUninstall {
+	if a.pendingAction == pinActionUninstall || a.pendingAction == pinActionRemoveTOTP {
 		iconColor = t.Danger
 	}
+	allowOTP := a.canUseOTPForPending()
+	heading := "Enter PIN"
+	inputLabel := "PIN"
+	inputPlaceholder := "••••"
+	if allowOTP {
+		heading = "Enter PIN or OTP Code"
+		inputLabel = "PIN or OTP Code"
+		inputPlaceholder = "PIN or 6-digit code"
+	}
+
 	ui.Column(c).Fill().Center().Gap(14).Padding(24).Children(func() {
 		ui.Icon(c, svgLock).Size(24, 24).TextColor(iconColor)
-		ui.Text(c, "Enter Partner PIN").FontSize(18).Bold()
+		ui.Text(c, heading).FontSize(18).Bold()
 		ui.Text(c, a.pinActionDescription()).FontSize(13).TextColor(t.TextMuted)
 		if a.pendingAction == pinActionPause || a.pendingAction == pinActionPauseSites {
 			if a.pauseDuration == 0 {
@@ -974,7 +1048,7 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 				}
 			})
 		}
-		ui.TextInput(c, &a.pinInput).Password().Label("PIN").Placeholder("••••").Width(220).OnSubmit(func() {
+		ui.TextInput(c, &a.pinInput).Password().Label(inputLabel).Placeholder(inputPlaceholder).Width(220).OnSubmit(func() {
 			a.submitPINGate()
 		})
 		if a.pinError != "" {
@@ -991,6 +1065,8 @@ func (a *lokiApp) viewPINGate(c *ui.Context) {
 			switch a.pendingAction {
 			case pinActionUninstall:
 				confirmClicked = dangerButton(c, "Uninstall").Clicked()
+			case pinActionRemoveTOTP:
+				confirmClicked = dangerButton(c, "Remove").Clicked()
 			case pinActionDisableBlocker:
 				confirmClicked = ui.PrimaryButton(c, "Disable").Clicked()
 			case pinActionPause, pinActionPauseSites:
@@ -1012,9 +1088,9 @@ func (a *lokiApp) pinActionDescription() string {
 	case pinActionEditSchedule:
 		return "Edit curfew schedule"
 	case pinActionPause:
-		return "Choose a duration and enter the partner PIN"
+		return "Choose a duration to pause curfew"
 	case pinActionPauseSites:
-		return "Pause website blocking and enter the partner PIN"
+		return "Choose a duration to pause website blocking"
 	case pinActionDisablePreset:
 		if p, ok := blocker.FindPreset(a.pendingPresetID); ok {
 			return fmt.Sprintf("Unblock %s", p.Name)
@@ -1027,7 +1103,11 @@ func (a *lokiApp) pinActionDescription() string {
 	case pinActionUnlockTonight:
 		return "Skip curfew tonight"
 	case pinActionChangePIN:
-		return "Change partner PIN"
+		return "Change PIN"
+	case pinActionSetupTOTP:
+		return "Set up OTP Code"
+	case pinActionRemoveTOTP:
+		return "Remove OTP Code"
 	case pinActionCancelEmergency:
 		return "Cancel 24h emergency timer"
 	case pinActionQuit:
@@ -1095,8 +1175,15 @@ func (a *lokiApp) relockTonight() {
 }
 
 func (a *lokiApp) submitPINGate() {
-	if !config.VerifyPIN(a.cfg, a.pinInput) {
-		a.pinError = "Incorrect PIN."
+	now := time.Now()
+	allowOTP := actionAllowsOTP(a.pendingAction)
+	ok, usedOTP := config.VerifyAuth(&a.cfg, a.pinInput, allowOTP, now)
+	if !ok {
+		if allowOTP && config.HasTOTP(a.cfg) {
+			a.pinError = "Incorrect PIN or OTP code."
+		} else {
+			a.pinError = "Incorrect PIN."
+		}
 		a.pinInput = ""
 		return
 	}
@@ -1104,6 +1191,10 @@ func (a *lokiApp) submitPINGate() {
 	a.pinError = ""
 	action := a.pendingAction
 	a.pendingAction = pinActionNone
+
+	if usedOTP && a.enforcer != nil {
+		a.enforcer.SetConfig(a.cfg)
+	}
 
 	switch action {
 	case pinActionEditSchedule:
@@ -1120,14 +1211,13 @@ func (a *lokiApp) submitPINGate() {
 		} else {
 			next = a.cfg
 			next.Enabled = true
-			next.PausedUntil = time.Now().Add(dur)
+			next.PausedUntil = now.Add(dur)
 		}
 		_ = config.Save(a.cfgPath, next)
 		a.cfg = next
 		a.mode = modeSettings
 		a.refreshTrayMenu()
 	case pinActionUnlockTonight:
-		now := time.Now()
 		st := schedule.Evaluate(a.cfg, now)
 		until := st.WindowEnd
 		if until.IsZero() {
@@ -1157,6 +1247,17 @@ func (a *lokiApp) submitPINGate() {
 		a.confirmPIN = ""
 		a.formError = ""
 		a.mode = modeChangePIN
+	case pinActionSetupTOTP:
+		a.beginSetupTOTP()
+	case pinActionRemoveTOTP:
+		next := a.cfg
+		config.ClearTOTP(&next)
+		_ = config.Save(a.cfgPath, next)
+		a.cfg = next
+		if a.enforcer != nil {
+			a.enforcer.SetConfig(next)
+		}
+		a.mode = modeSettings
 	case pinActionCancelEmergency:
 		next := a.cfg
 		config.CancelEmergencyUnlock(&next)
@@ -1172,7 +1273,7 @@ func (a *lokiApp) submitPINGate() {
 			dur = 15 * time.Minute
 		}
 		next := a.cfg
-		next.SitesPausedUntil = time.Now().Add(dur)
+		next.SitesPausedUntil = now.Add(dur)
 		a.mode = modeSettings
 		a.saveAndSyncSites(next)
 	case pinActionDisablePreset:
@@ -1197,10 +1298,140 @@ func (a *lokiApp) submitPINGate() {
 	}
 }
 
+func (a *lokiApp) beginSetupTOTP() {
+	secret, err := totp.GenerateSecret()
+	if err != nil {
+		a.totpError = fmt.Sprintf("Failed to generate key: %v", err)
+		a.mode = modeSettings
+		return
+	}
+	a.totpSetupSecret = secret
+	a.totpVerifyCode = ""
+	a.totpError = ""
+	a.totpCopied = false
+	a.totpShowKey = false
+	a.totpSetupQR = nil
+	uri := totp.BuildURI("Loki", "Mac", secret)
+	if png, err := totp.EncodeQRPNG(uri, 220); err == nil {
+		if src, err := ui.DecodeImage(png); err == nil {
+			a.totpSetupQR = src
+		}
+	}
+	a.mode = modeSetupTOTP
+}
+
+func (a *lokiApp) clearSetupTOTP() {
+	a.totpSetupSecret = ""
+	a.totpSetupQR = nil
+	a.totpVerifyCode = ""
+	a.totpError = ""
+	a.totpCopied = false
+	a.totpShowKey = false
+}
+
+func (a *lokiApp) viewSetupTOTP(c *ui.Context) {
+	t := c.Theme()
+	p := currentPalette(c)
+	ui.Scroll(c).Fill().Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(360).Gap(14).Padding(24).AlignItems(ui.Center).Children(func() {
+				if src := appIconSource(); src != nil {
+					ui.Image(c, src).Size(40, 40).Shrink(0)
+				}
+				ui.Text(c, "Set Up OTP Code").FontSize(20).Bold()
+				ui.Column(c).AlignItems(ui.Center).Gap(2).Children(func() {
+					ui.Text(c, "Scan the QR code with an authenticator app or").FontSize(13).TextColor(t.TextMuted)
+					ui.Text(c, "password manager, then enter the OTP code below.").FontSize(13).TextColor(t.TextMuted)
+				})
+
+				if a.totpSetupQR != nil {
+					ui.Column(c).Background(ui.Hex("#FFFFFF")).Radius(10).Padding(8).Children(func() {
+						ui.Image(c, a.totpSetupQR).Size(172, 172)
+					})
+				}
+
+				toggleLabel := "Trouble scanning?"
+				if a.totpShowKey {
+					toggleLabel = "Hide setup key"
+				}
+				if ui.ButtonBase(c).Cursor(ui.CursorPointer).PaddingX(6).PaddingY(2).Label(toggleLabel).Children(func() {
+					ui.Text(c, toggleLabel).FontSize(13).Bold().TextColor(p.iconAccent)
+				}).Clicked() {
+					a.totpShowKey = !a.totpShowKey
+				}
+
+				if a.totpShowKey {
+					ui.Column(c).FillWidth().Gap(8).Padding(12).AlignItems(ui.Center).Background(t.Surface).Border(1, t.Border).Radius(10).Children(func() {
+						ui.Text(c, "Copy and paste this setup key into your app:").FontSize(12).TextColor(t.TextMuted)
+						ui.Text(c, totp.FormatSecret(a.totpSetupSecret)).FontSize(12).Bold()
+						copyLabel := "Copy Key"
+						if a.totpCopied {
+							copyLabel = "Copied"
+						}
+						if ui.Button(c, copyLabel).Clicked() {
+							if a.copyClipboard != nil {
+								a.copyClipboard(a.totpSetupSecret)
+							}
+							a.totpCopied = true
+						}
+					})
+				}
+
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Grow(1).Height(1).Background(t.Border)
+					ui.Text(c, "THEN").FontSize(11).Bold().TextColor(t.TextMuted)
+					ui.Column(c).Grow(1).Height(1).Background(t.Border)
+				})
+
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					ui.Text(c, "Enter the 6-digit OTP code").FontSize(13).TextColor(t.TextMuted)
+					ui.TextInput(c, &a.totpVerifyCode).Label("OTP Code").Placeholder("123456").FillWidth().OnSubmit(func() {
+						a.submitSetupTOTP()
+					})
+					if a.totpError != "" {
+						ui.Text(c, a.totpError).FontSize(12).TextColor(t.Danger)
+					}
+				})
+
+				if ui.PrimaryButton(c, "Enable OTP Code").FillWidth().Clicked() {
+					a.submitSetupTOTP()
+				}
+				if ui.ButtonBase(c).Cursor(ui.CursorPointer).PaddingX(8).PaddingY(4).Label("Cancel").Children(func() {
+					ui.Text(c, "Cancel").FontSize(13).TextColor(t.TextMuted)
+				}).Clicked() {
+					a.clearSetupTOTP()
+					a.mode = modeSettings
+				}
+			})
+		})
+	})
+}
+
+func (a *lokiApp) submitSetupTOTP() {
+	step, ok := totp.Verify(a.totpSetupSecret, a.totpVerifyCode, time.Now(), totp.DefaultSkew, 0)
+	if !ok {
+		a.totpError = "Enter the current 6-digit OTP code from your app."
+		return
+	}
+	next := a.cfg
+	config.SetTOTP(&next, a.totpSetupSecret)
+	next.TOTPLastUsedStep = step
+	if err := config.Save(a.cfgPath, next); err != nil {
+		a.totpError = fmt.Sprintf("Failed to save: %v", err)
+		return
+	}
+	a.cfg = next
+	if a.enforcer != nil {
+		a.enforcer.SetConfig(next)
+	}
+	a.clearSetupTOTP()
+	a.mode = modeSettings
+}
+
 func (a *lokiApp) viewChangePIN(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Center().Gap(14).Padding(24).Children(func() {
-		ui.Text(c, "Set New Partner PIN").FontSize(20).Bold()
+		ui.Text(c, "Set New PIN").FontSize(20).Bold()
 		ui.TextInput(c, &a.newPIN).Password().Label("New PIN").Placeholder("••••").Width(220)
 		ui.TextInput(c, &a.confirmPIN).Password().Label("Confirm PIN").Placeholder("••••").Width(220).OnSubmit(func() {
 			a.submitChangePIN()
@@ -1274,6 +1505,13 @@ func (a *lokiApp) promptView(c *ui.Context) {
 		submitLabel = "Unlock for 1 hour"
 	}
 
+	inputLabel := "PIN"
+	inputPlaceholder := "Enter PIN to unlock"
+	if config.HasTOTP(a.cfg) {
+		inputLabel = "PIN or OTP Code"
+		inputPlaceholder = "Enter PIN or OTP code"
+	}
+
 	ui.Column(c).Fill().Center().Gap(12).Padding(20).Children(func() {
 		ui.Icon(c, svgLock).Size(24, 24).TextColor(t.Danger)
 		ui.Text(c, "Curfew Active").FontSize(18).Bold()
@@ -1291,7 +1529,7 @@ func (a *lokiApp) promptView(c *ui.Context) {
 				}
 			}
 		})
-		ui.TextInput(c, &a.promptPIN).Password().Label("PIN").Placeholder("Enter PIN to unlock").Width(220).OnSubmit(func() {
+		ui.TextInput(c, &a.promptPIN).Password().Label(inputLabel).Placeholder(inputPlaceholder).Width(220).OnSubmit(func() {
 			a.submitCurfewPromptPIN()
 		})
 		if a.promptError != "" {
@@ -1311,13 +1549,23 @@ func (a *lokiApp) promptView(c *ui.Context) {
 }
 
 func (a *lokiApp) submitCurfewPromptPIN() {
-	if !config.VerifyPIN(a.cfg, a.promptPIN) {
-		a.promptError = "Incorrect PIN."
+	now := time.Now()
+	ok, usedOTP := config.VerifyAuth(&a.cfg, a.promptPIN, true, now)
+	if !ok {
+		if config.HasTOTP(a.cfg) {
+			a.promptError = "Incorrect PIN or OTP code."
+		} else {
+			a.promptError = "Incorrect PIN."
+		}
 		a.promptPIN = ""
 		return
 	}
 	a.promptPIN = ""
 	a.promptError = ""
+
+	if usedOTP && a.enforcer != nil {
+		a.enforcer.SetConfig(a.cfg)
+	}
 
 	if a.promptDuration > 0 {
 		var next config.Config
@@ -1326,14 +1574,14 @@ func (a *lokiApp) submitCurfewPromptPIN() {
 		} else {
 			next = a.cfg
 			next.Enabled = true
-			next.PausedUntil = time.Now().Add(a.promptDuration)
+			next.PausedUntil = now.Add(a.promptDuration)
 		}
 		_ = config.Save(a.cfgPath, next)
 		a.cfg = next
 	} else {
 		until := a.promptWindowEnd
 		if until.IsZero() {
-			until = time.Now().Add(8 * time.Hour)
+			until = now.Add(8 * time.Hour)
 		}
 		var next config.Config
 		if a.enforcer != nil {

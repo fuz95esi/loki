@@ -11,6 +11,7 @@ import (
 
 	"loki/internal/blocker"
 	"loki/internal/config"
+	"loki/internal/totp"
 )
 
 func TestSetupAndPINGateViews(t *testing.T) {
@@ -55,7 +56,7 @@ func TestSetupAndPINGateViews(t *testing.T) {
 	if a.mode != modePINGate {
 		t.Fatalf("expected modePINGate, got %v", a.mode)
 	}
-	if !tt.HasText("Enter Partner PIN") {
+	if !tt.HasText("Enter PIN") {
 		t.Fatalf("expected PIN gate text, got %q", tt.Texts())
 	}
 }
@@ -485,5 +486,190 @@ func TestCurfewPromptPauseAndSkip(t *testing.T) {
 	if !a.cfg.OverrideUntil.Equal(a.promptWindowEnd) || !a.cfg.PausedUntil.IsZero() {
 		t.Fatalf("expected OverrideUntil=%v and PausedUntil=zero, got override=%v paused=%v",
 			a.promptWindowEnd, a.cfg.OverrideUntil, a.cfg.PausedUntil)
+	}
+}
+
+func TestOTPSetupScopedAccessAndRemove(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	if err := config.SetPIN(&cfg, "9999"); err != nil {
+		t.Fatal(err)
+	}
+	var copied string
+	a := newLokiApp(cfgPath, dir, cfg)
+	a.copyClipboard = func(s string) { copied = s }
+
+	tt := ui.NewTester(a.mainView, 500, 820)
+	if !tt.HasText("OTP Code") || !tt.HasText("Set Up") {
+		t.Fatalf("expected OTP Code card with Set Up button, texts=%q", tt.Texts())
+	}
+
+	// Setup requires PIN.
+	if err := tt.Click("Set Up"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modePINGate || !tt.HasText("Enter PIN") {
+		t.Fatalf("expected Enter PIN gate for OTP setup, mode=%v texts=%q", a.mode, tt.Texts())
+	}
+	if err := tt.Click("PIN"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("9999")
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatal(err)
+	}
+
+	if a.mode != modeSetupTOTP || a.totpSetupSecret == "" || a.totpSetupQR == nil {
+		t.Fatalf("expected modeSetupTOTP with secret and QR, mode=%v secret=%q qr=%v",
+			a.mode, a.totpSetupSecret, a.totpSetupQR)
+	}
+	if !tt.HasText("Trouble scanning?") || !tt.HasText("THEN") || !tt.HasText("Enter the 6-digit OTP code") {
+		t.Fatalf("expected guided OTP setup text, texts=%q", tt.Texts())
+	}
+	if tt.HasText("Copy Key") {
+		t.Fatalf("expected Copy Key hidden until Trouble scanning? is clicked, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Trouble scanning?"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Copy Key") {
+		t.Fatalf("expected Copy Key visible after Trouble scanning?, texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Copy Key"); err != nil {
+		t.Fatal(err)
+	}
+	if copied != a.totpSetupSecret {
+		t.Fatalf("expected Copy Key to copy secret %q, got %q", a.totpSetupSecret, copied)
+	}
+
+	// Wrong OTP code stays on setup screen.
+	if err := tt.Click("OTP Code"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("000000")
+	if err := tt.Click("Enable OTP Code"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modeSetupTOTP || !tt.HasText("Enter the current 6-digit OTP code from your app.") {
+		t.Fatalf("expected error on invalid OTP code, mode=%v texts=%q", a.mode, tt.Texts())
+	}
+
+	// Valid OTP code enables OTP and returns to Settings.
+	secret := a.totpSetupSecret
+	codeNow, _, err := totp.CodeAt(secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.totpVerifyCode = ""
+	if err := tt.Click("OTP Code"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(codeNow)
+	if err := tt.Click("Enable OTP Code"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modeSettings || !config.HasTOTP(a.cfg) || !tt.HasText("● Enabled") || !tt.HasText("Remove") {
+		t.Fatalf("expected OTP enabled in Settings, mode=%v hasTOTP=%v texts=%q",
+			a.mode, config.HasTOTP(a.cfg), tt.Texts())
+	}
+
+	// Scoping: Edit Schedule must reject OTP (PIN only).
+	nextCode, _, _ := totp.CodeAt(secret, time.Now().Add(totp.Period*time.Second))
+	if err := tt.Click("Schedule"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Enter PIN") || tt.HasText("Enter PIN or OTP Code") {
+		t.Fatalf("expected Schedule gate to allow PIN only, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("PIN"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(nextCode)
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modePINGate || !tt.HasText("Incorrect PIN.") {
+		t.Fatalf("expected OTP rejected on Schedule gate, mode=%v texts=%q", a.mode, tt.Texts())
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Scoping: Pause Curfew accepts a fresh OTP once, then rejects replay.
+	if err := tt.Click("Pause Curfew"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Enter PIN or OTP Code") {
+		t.Fatalf("expected Pause Curfew gate to advertise OTP, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("PIN or OTP Code"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(nextCode)
+	if err := tt.Click("Pause"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modeSettings || a.cfg.PausedUntil.IsZero() {
+		t.Fatalf("expected Pause Curfew to succeed with OTP, mode=%v paused=%v", a.mode, a.cfg.PausedUntil)
+	}
+	// Replay of the exact same OTP must fail.
+	a.cfg.PausedUntil = time.Time{}
+	tt.Frame()
+	if err := tt.Click("Pause Curfew"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("PIN or OTP Code"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(nextCode)
+	if err := tt.Click("Pause"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modePINGate || !tt.HasText("Incorrect PIN or OTP code.") {
+		t.Fatalf("expected replay of OTP rejected, mode=%v texts=%q", a.mode, tt.Texts())
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Curfew Active prompt accepts a fresh OTP.
+	promptCode, promptStep, _ := totp.CodeAt(secret, time.Now())
+	a.cfg.TOTPLastUsedStep = promptStep - 1
+	pt := ui.NewTester(a.promptView, 420, 300)
+	if !pt.HasText("PIN or OTP Code") {
+		t.Fatalf("expected Curfew Active prompt to show PIN or OTP Code, texts=%q", pt.Texts())
+	}
+	if err := pt.Click("PIN or OTP Code"); err != nil {
+		t.Fatal(err)
+	}
+	pt.Type(promptCode)
+	if err := pt.Click("Unlock for 15 min"); err != nil {
+		t.Fatal(err)
+	}
+	if a.cfg.PausedUntil.IsZero() {
+		t.Fatalf("expected Curfew Active prompt to accept OTP and set PausedUntil")
+	}
+	a.cfg.PausedUntil = time.Time{}
+	tt.Frame()
+
+	// Removing OTP Code requires PIN.
+	if err := tt.Click("Remove"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modePINGate || !tt.HasText("Enter PIN") || tt.HasText("Enter PIN or OTP Code") {
+		t.Fatalf("expected Remove OTP gate to require PIN only, mode=%v texts=%q", a.mode, tt.Texts())
+	}
+	if err := tt.Click("PIN"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("9999")
+	if err := tt.Click("Remove"); err != nil {
+		t.Fatal(err)
+	}
+	if a.mode != modeSettings || config.HasTOTP(a.cfg) || !tt.HasText("Set Up") {
+		t.Fatalf("expected OTP removed and Set Up restored, mode=%v hasTOTP=%v texts=%q",
+			a.mode, config.HasTOTP(a.cfg), tt.Texts())
 	}
 }
