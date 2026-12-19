@@ -250,7 +250,7 @@ func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 			ui.Column(c).FillWidth().MaxWidth(560).Gap(16).Padding(20).Children(func() {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				if src := appIconSource(); src != nil {
-					ui.Image(c, src).Size(36, 36).Shrink(0)
+					ui.Image(c, src).Size(40, 40).Shrink(0)
 				}
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Text(c, title).FontSize(20).Bold()
@@ -259,10 +259,19 @@ func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 			})
 
 			ui.Column(c).FillWidth().Gap(12).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
-				ui.Row(c).Gap(12).Children(func() {
-					ui.TextInput(c, &a.startInput).Label("Lock at (HH:MM)").Placeholder("22:00").Width(130)
-					ui.TextInput(c, &a.endInput).Label("Unlock at (HH:MM)").Placeholder("06:00").Width(130)
-					ui.TextInput(c, &a.warnInput).Label("Warn (min)").Placeholder("5").Width(96)
+				ui.Row(c).FillWidth().Gap(12).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+						ui.Text(c, "Lock at (HH:MM)").FontSize(12).Bold().TextColor(t.TextMuted)
+						ui.TextInput(c, &a.startInput).Label("Lock at input").Placeholder("22:00").FillWidth()
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+						ui.Text(c, "Unlock at (HH:MM)").FontSize(12).Bold().TextColor(t.TextMuted)
+						ui.TextInput(c, &a.endInput).Label("Unlock at input").Placeholder("06:00").FillWidth()
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+						ui.Text(c, "Warn before (min)").FontSize(12).Bold().TextColor(t.TextMuted)
+						ui.TextInput(c, &a.warnInput).Label("Warn input").Placeholder("5").FillWidth()
+					})
 				})
 
 				ui.Text(c, "Active evenings").FontSize(12).Bold().TextColor(t.TextMuted)
@@ -278,9 +287,15 @@ func (a *lokiApp) viewSetupOrEdit(c *ui.Context, isSetup bool) {
 				ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Border(1, t.Border).Radius(12).Padding(16).Children(func() {
 					ui.Text(c, "Set a PIN").FontSize(13).Bold()
 					ui.Text(c, "Minimum 4 characters. Required for all changes.").FontSize(12).TextColor(t.TextMuted)
-					ui.Row(c).Gap(12).Children(func() {
-						ui.TextInput(c, &a.newPIN).Password().Label("PIN").Placeholder("••••").Width(180)
-						ui.TextInput(c, &a.confirmPIN).Password().Label("Confirm PIN").Placeholder("••••").Width(180)
+					ui.Row(c).FillWidth().Gap(12).Children(func() {
+						ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+							ui.Text(c, "PIN").FontSize(12).Bold().TextColor(t.TextMuted)
+							ui.TextInput(c, &a.newPIN).Password().Label("PIN input").Placeholder("••••").FillWidth()
+						})
+						ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+							ui.Text(c, "Confirm PIN").FontSize(12).Bold().TextColor(t.TextMuted)
+							ui.TextInput(c, &a.confirmPIN).Password().Label("Confirm PIN input").Placeholder("••••").FillWidth()
+						})
 					})
 				})
 			}
@@ -1434,9 +1449,17 @@ func (a *lokiApp) viewChangePIN(c *ui.Context) {
 			ui.Image(c, src).Size(40, 40).Shrink(0)
 		}
 		ui.Text(c, "Set New PIN").FontSize(20).Bold()
-		ui.TextInput(c, &a.newPIN).Password().Label("New PIN").Placeholder("••••").Width(220)
-		ui.TextInput(c, &a.confirmPIN).Password().Label("Confirm PIN").Placeholder("••••").Width(220).OnSubmit(func() {
-			a.submitChangePIN()
+		ui.Column(c).FillWidth().MaxWidth(260).Gap(10).Children(func() {
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Text(c, "New PIN").FontSize(12).Bold().TextColor(t.TextMuted)
+				ui.TextInput(c, &a.newPIN).Password().Label("New PIN input").Placeholder("••••").FillWidth()
+			})
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Text(c, "Confirm PIN").FontSize(12).Bold().TextColor(t.TextMuted)
+				ui.TextInput(c, &a.confirmPIN).Password().Label("Confirm PIN input").Placeholder("••••").FillWidth().OnSubmit(func() {
+					a.submitChangePIN()
+				})
+			})
 		})
 		if a.formError != "" {
 			ui.Text(c, a.formError).TextColor(t.Danger)

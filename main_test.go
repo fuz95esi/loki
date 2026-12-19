@@ -26,12 +26,17 @@ func TestSetupAndPINGateViews(t *testing.T) {
 	if !a.canQuitWithoutPIN() || !tt.HasText("Quit") {
 		t.Fatalf("expected Quit allowed before PIN is set, texts=%q", tt.Texts())
 	}
+	for _, want := range []string{"Lock at (HH:MM)", "Unlock at (HH:MM)", "Warn before (min)", "Active evenings"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected visible schedule label %q, texts=%q", want, tt.Texts())
+		}
+	}
 
-	if err := tt.Click("PIN"); err != nil {
+	if err := tt.Click("PIN input"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("4321")
-	if err := tt.Click("Confirm PIN"); err != nil {
+	if err := tt.Click("Confirm PIN input"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("4321")
