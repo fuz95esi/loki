@@ -70,6 +70,7 @@ type lokiApp struct {
 	mode          screenMode
 	activeTab     int
 	pendingAction pinAction
+	hideAfterPIN  bool
 	pauseDuration time.Duration
 	pinInput      string
 	pinError      string
@@ -156,6 +157,7 @@ func (a *lokiApp) syncFormFromConfig() {
 func (a *lokiApp) openMainMode(m screenMode, action pinAction) {
 	a.mode = m
 	a.pendingAction = action
+	a.hideAfterPIN = false
 	a.pinInput = ""
 	a.pinError = ""
 	a.formError = ""
@@ -1310,6 +1312,9 @@ func (a *lokiApp) submitPINGate() {
 	default:
 		a.mode = modeSettings
 	}
+	if a.hideAfterPIN && a.mainWin != nil {
+		a.mainWin.Hide()
+	}
 }
 
 func (a *lokiApp) beginSetupTOTP() {
@@ -1622,7 +1627,7 @@ func (a *lokiApp) submitCurfewPromptPIN() {
 	}
 
 	if a.mainWin != nil {
-		a.mainWin.Update(func() {})
+		a.mainWin.Hide()
 	}
 	a.refreshTrayMenu()
 }

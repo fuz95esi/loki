@@ -196,6 +196,10 @@ func main() {
 }
 
 func (a *lokiApp) buildTrayMenu() *mygo.Menu {
+	unlock := func(action pinAction) {
+		a.requirePIN(action)
+		a.hideAfterPIN = true
+	}
 	cfg := a.cfg
 	if a.enforcer != nil {
 		cfg = a.enforcer.Config()
@@ -236,7 +240,7 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 			items = append(items, &mygo.MenuItem{
 				Label: "Pause Curfew...",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					a.requirePIN(pinActionPause)
+					unlock(pinActionPause)
 				},
 			})
 		}
@@ -251,7 +255,7 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 			items = append(items, &mygo.MenuItem{
 				Label: "Skip Curfew...",
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					a.requirePIN(pinActionUnlockTonight)
+					unlock(pinActionUnlockTonight)
 				},
 			})
 		}
@@ -271,7 +275,7 @@ func (a *lokiApp) buildTrayMenu() *mygo.Menu {
 					Label:    "Pause Site Blocking...",
 					Disabled: !blockerInstalled,
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-						a.requirePIN(pinActionPauseSites)
+						unlock(pinActionPauseSites)
 					},
 				})
 			}
